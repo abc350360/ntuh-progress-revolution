@@ -168,7 +168,8 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     if (!labText) return { done: [], why: '檢驗資料還沒載入，或近 14 天沒有檢驗' };
     const now = new Date();
     const pacsAll = (M.pacs || []).map((p) => { const d = new Date(p.ms); return { day: (d.getMonth() + 1) * 100 + d.getDate(), title: p.title }; });
-    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate());
+    // 工作畫面「項目」裡隱藏的檢驗不帶；表頭勾了哪幾天就只帶那幾天（沒改過勾選時＝上一篇 [Lab] 之後的全部）
+    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList() });
     // res.lab 只有檢驗表格；影像與培養另外由 datedMergeInto() 寫進 [Image]、[Pathogen] 段
     if (!res.lab) return { done: [], why: '[Lab] 已經是最新的，沒有可以補的結果' };
     const sections = res.lab.split(/\n(?=#\. )/).map((blk) => { const ls = blk.split('\n'); return { title: ls[0].replace(/^#\.\s*/, '').replace(/:\s*$/, ''), lines: ls.slice(1) }; });
@@ -262,7 +263,9 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   const numOf = (ms) => { const d = new Date(ms); return (d.getMonth() + 1) * 100 + d.getDate(); };
   const pacsDays = () => (M.pacs || []).map((p) => ({ day: numOf(p.ms), title: p.title }));
   const sinceMs = () => HIS.dayStart(fin(M.base) ? M.base : (+new Date()) - DAY);
-  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()));
+  // 未發報告頁有載入才拿來判斷「還沒收檢體」（not collected）；沒載入就照舊寫 pending
+  const unconfirmedList = () => (M.loading.has('pending') || M.err.pending ? null : (M.pending || []).map((p) => ({ t: p.t, spec: p.spec })));
+  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()), { unconfirmed: unconfirmedList() });
   /** 上一篇之後已出報告的影像，加上近 10 天有醫囑但還沒報告的 */
   function imageEntries() {
     const out = (M.pacs || []).filter((p) => p.ms >= sinceMs()).map((p) => ({ md: mdOf(p.ms), title: p.title, text: (p.imp || '').slice(0, 600) || '(no report text)', pending: false, fresh: true }));
@@ -276,7 +279,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     const base = fin(M.base) ? M.base : (+new Date()) - DAY;
     const lateDays = new Set((M.micro || []).filter((e) => fin(e.reported) && e.reported > base && fin(e.t)).map((e) => numOf(e.t)));
     for (const e of pnProcess(view.labText()).pathogen) {
-      const text = String(e.res || '').trim() || '-', pending = /^pending$/i.test(text);
+      const text = String(e.res || '').trim() || '-', pending = /^(?:pending|not collected)$/i.test(text);
       out.push({ md: e.md, title: String(e.label).trim(), text, pending, fresh: pending || e.day >= since || lateDays.has(e.day) });
     }
     return out.sort((x, y) => dayKey(x.md) - dayKey(y.md));
@@ -338,7 +341,8 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
       const line = `<${en.md}> ${en.title}: ${en.text}`;
       let hit = -1; for (let i = b.from; i < b.to; i++) if (same(lines[i], en)) { hit = i; break; }
       if (hit < 0) { if (en.fresh && !stay.some((l) => same(l, en))) { lines.splice(b.to, 0, line); b.to++; added++; } }
-      else if (!en.pending && /pending\)?\s*$/i.test(lines[hit].trim())) { lines[hit] = line; updated++; }
+      // 原本寫 pending／not collected、現在有結果；或原本 not collected、現在已收檢體（pending）
+      else if ((!en.pending && /(?:pending|not collected)\)?\s*$/i.test(lines[hit].trim())) || (/^pending$/i.test(en.text) && /not collected\)?\s*$/i.test(lines[hit].trim()))) { lines[hit] = line; updated++; }
     }
     if (!added && !updated && !moved && !reformatted) return { added: 0, updated: 0, moved: 0, why: fresh.length || b.to > b.from ? spec.same : spec.none };
     const top = ta.scrollTop;
@@ -527,5 +531,5 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.6.2' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.6.7' };
 })();

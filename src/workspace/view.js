@@ -67,7 +67,7 @@ const PNW_VIEW = (() => {
   function create(root, M, hooks) {
     const $ = (s) => root.querySelector(s);
     const $$ = (s) => [...root.querySelectorAll(s)];
-    const ui = { range: 72, compact: window.innerHeight < 820, abn: false, quiet: false, inDetail: false, dayHi: null, labEdit: false, pin: null, labDays: 10, labPage: 0, abxOld: false };
+    const ui = { range: 72, compact: window.innerHeight < 820, abn: false, quiet: false, inDetail: false, dayHi: null, labEdit: false, pin: null, labDays: 10, labPage: 0, abxOld: false, labPick: null };
     // 個人設定記在這台電腦的瀏覽器（所有病人共用）：哪些區塊收合、Lab 不顯示哪些項目
     const pget = (k, d) => { try { const v = localStorage.getItem('pnw.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
     const pset = (k, v) => { try { localStorage.setItem('pnw.' + k, JSON.stringify(v)); } catch (e) { /* 只是記不住 */ } };
@@ -487,6 +487,9 @@ const PNW_VIEW = (() => {
       const line = (label, get) => (label.padEnd(5) + rows.map((r, k) => '  ' + get(r).padEnd(cw[k])).join('')).replace(/\s+$/, '');
       return [`#. ${g.name}`, line('', (r) => r.k), ...dates.map((i) => line((model || LM).cols[i].d, (r) => (r.cells[i] ? r.cells[i].v : '-')))].join('\n');
     };
+    // 要帶入的抽血日：表頭勾選過就用勾選的（ui.labPick，存 'MM/DD'），沒動過就是上一篇之後的新日期
+    const pickIdx = (m) => (ui.labPick ? m.cols.map((c, i) => i).filter((i) => ui.labPick.has(m.cols[i].d)) : m.newIdx);
+    const mdNum = (d) => { const x = String(d).match(/(\d{1,2})\/(\d{1,2})/); return x ? +x[1] * 100 + +x[2] : -1; };
     function renderCol2() {
       // 一欄 COLW 寬：算出放得下幾個抽血日（3–8 個）
       const fit = Math.max(3, Math.min(8, Math.floor((($('#col2').clientWidth || 430) - 112 - DELTAW - INSW) / COLW)));
@@ -499,14 +502,19 @@ const PNW_VIEW = (() => {
       if (!n) { $('#col2').innerHTML = h + `<div class="lab-tools"><span class="meta">這段時間沒有抽血</span>${dayBox}</div>` + (M.loading.has('labs') ? '' : `<p class="note">近 ${ui.labDays} 天沒有抽血結果，可以把天數調大。</p>`) + secClose; return; }
       const pager = LM.maxPage ? `<span class="pager"><button class="btn" type="button" data-labpage="1" ${ui.labPage >= LM.maxPage ? 'disabled' : ''} title="看更早的抽血日" aria-label="看更早的抽血日">‹</button><button class="btn" type="button" data-labpage="-1" ${ui.labPage <= 0 ? 'disabled' : ''} title="看較新的抽血日" aria-label="看較新的抽血日">›</button></span>` : '';
       const nOff = LM.groups.reduce((a, g) => a + g.rows.filter((r) => labHide.has(r.k)).length, 0);
-      h += `<div class="lab-tools"><span class="meta">${LM.maxPage ? `顯示 ${LM.cols[0].d}–${LM.cols[n - 1].d}（共 ${LM.total} 個抽血日）` : LM.newIdx.length ? '上一篇之後的新日期：' + LM.newIdx.map((i) => LM.cols[i].d).join('、') : '上一篇之後沒有新的抽血日'}</span>${pager}${dayBox}<button class="btn" type="button" id="btnAbn" aria-pressed="${ui.abn}">只看異常</button><button class="btn" type="button" id="btnLabEdit" aria-pressed="${ui.labEdit}" title="選擇要顯示哪些檢驗項目">${ui.labEdit ? '完成' : `項目${nOff ? `（隱藏 ${nOff}）` : ''}`}</button></div>`;
+      const picked = ui.labPick ? [...ui.labPick].sort((a, b) => mdNum(a) - mdNum(b)) : null;
+      const pickNote = picked ? `帶入：${picked.length ? esc(picked.join('、')) : '沒有勾選'} <button class="linkbtn" type="button" id="btnPickReset" title="回到預設：上一篇之後的新日期">還原</button>` : '';
+      h += `<div class="lab-tools"><span class="meta">${pickNote || (LM.maxPage ? `顯示 ${LM.cols[0].d}–${LM.cols[n - 1].d}（共 ${LM.total} 個抽血日）` : LM.newIdx.length ? '上一篇之後的新日期：' + LM.newIdx.map((i) => LM.cols[i].d).join('、') : '上一篇之後沒有新的抽血日')}</span>${pager}${dayBox}<button class="btn" type="button" id="btnAbn" aria-pressed="${ui.abn}">只看異常</button><button class="btn" type="button" id="btnLabEdit" aria-pressed="${ui.labEdit}" title="選擇要顯示哪些檢驗項目">${ui.labEdit ? '完成' : `項目${nOff ? `（隱藏 ${nOff}）` : ''}`}</button></div>`;
       if (ui.labEdit) h += '<p class="note">取消勾選的項目不顯示，插入時也不會帶入。設定記在這台電腦的瀏覽器，所有病人共用。</p>';
       h += `<table class="lab"><colgroup><col>${LM.cols.map(() => `<col style="width:${COLW}px">`).join('')}<col style="width:${DELTAW}px"><col style="width:${INSW}px"></colgroup>`;
       const hc = (i) => (LM.newIdx.includes(i) ? 'since' : '');
       h += `<thead><tr><th>項目</th>${LM.cols.map((c, i) => `<th class="${hc(i)}" data-day="${c.ms}">${c.d}</th>`).join('')}<th>Δ</th><th></th></tr>`;
-      h += `<tr><th></th>${LM.cols.map((c, i) => `<th class="${hc(i)}" data-day="${c.ms}" title="${esc(c.times.sort().join('、'))}">${c.times.length > 1 ? c.times.length + ' 次' : c.times[0] || ''}</th>`).join('')}<th></th><th></th></tr></thead><tbody>`;
+      h += `<tr><th></th>${LM.cols.map((c, i) => `<th class="${hc(i)}" data-day="${c.ms}" title="${esc(c.times.sort().join('、'))}">${c.times.length > 1 ? c.times.length + ' 次' : c.times[0] || ''}</th>`).join('')}<th></th><th></th></tr>`;
+      // 第三列：勾選要帶入的抽血日（「補進 [Lab]」、一鍵帶入、各組插入鈕都照這個）
+      const pk = pickIdx(LM);
+      h += `<tr class="pickrow"><th title="勾選要帶入 note 的抽血日；沒改過時是上一篇之後的新日期">帶入</th>${LM.cols.map((c, i) => `<th class="${hc(i)}"><input type="checkbox" data-pick="${esc(c.d)}" ${pk.includes(i) ? 'checked' : ''} aria-label="帶入 ${esc(c.d)}"></th>`).join('')}<th></th><th></th></tr></thead><tbody>`;
       LM.groups.forEach((g, gi) => {
-        const idxs = LM.newIdx.length ? LM.newIdx : [n - 1];
+        const idxs = ui.labPick ? pk : LM.newIdx.length ? LM.newIdx : [n - 1];
         const shown = g.rows.filter((r) => !labHide.has(r.k));
         if (!shown.length && !ui.labEdit) return;
         const hasNew = shown.some((r) => idxs.some((i) => r.cells[i]));
@@ -686,14 +694,15 @@ const PNW_VIEW = (() => {
       const on = new Map();
       const key = (s) => s.replace(/\s+/g, '');
       for (const o of items) {
-        const nm = String(o.name || '').replace(/\s*\((?:Frequency|細項)[\s\S]*$/, '').replace(/\s*特殊醫囑.*$/, '').trim();
+        // 醫囑名稱後面常接「( Frequency:ASORDER細項:解除條件…」，括號裡可能有空白，括號起整段切掉
+        const nm = String(o.name || '').replace(/\s*[(（]\s*(?:Frequency|細項|解除條件)[\s\S]*$/, '').replace(/\s+(?:Frequency|細項)\s*[:：][\s\S]*$/, '').replace(/\s*特殊醫囑[\s\S]*$/, '').trim();
         if (!/隔離/.test(nm)) continue;
         const cancel = nm.match(/^(?:取消|解除)\s*[「『"]?(.*?隔離[^」』"]*)[」』"]?$/);
         if (cancel) { on.delete(key(cancel[1])); continue; }
         if (/刪除/.test(o.act)) { on.delete(key(nm)); continue; }
         const m = nm.match(/隔離\s*[-－–]\s*(.+)$/);
         // 「空氣隔離-TB」→ TB；沒有後綴的「庫賈氏症隔離」「防蚊隔離」「飛沫隔離」→ 隔離兩字前面那一段
-        const label = (m ? m[1] : nm.replace(/隔離.*$/, '')).replace(/[,，、\s]+$/, '').trim() || nm;
+        const label = (m ? m[1] : nm.replace(/隔離.*$/, '')).split(/[(（]/)[0].replace(/[,，、\s]+$/, '').trim() || nm;
         on.set(key(nm), { label, full: nm, since: o.ms });
       }
       return [...on.values()];
@@ -751,6 +760,7 @@ const PNW_VIEW = (() => {
         return;
       }
       if (t.closest('#btnUnpin')) { ui.pin = null; drawTimeline(); return; }
+      if (t.closest('#btnPickReset')) { ui.labPick = null; renderCol2(); return; }
       if (t.closest('#btnAbxOld')) { ui.abxOld = !ui.abxOld; renderCol1(); return; }
       const lp = t.closest('[data-labpage]');
       if (lp) { ui.labPage = Math.max(0, ui.labPage + (+lp.dataset.labpage)); renderCol2(); return; }
@@ -800,6 +810,13 @@ const PNW_VIEW = (() => {
         const d = Math.max(1, Math.min(120, Math.round(+e.target.value || 10)));
         ui.labDays = d; ui.labPage = 0;
         if (hooks.needLabs) hooks.needLabs(d);
+        renderCol2(); return;
+      }
+      const pick = e.target.closest && e.target.closest('[data-pick]');
+      if (pick) {
+        // 第一次改勾選：從預設（上一篇之後的新日期）開始改
+        if (!ui.labPick) ui.labPick = new Set(LM ? LM.newIdx.map((i) => LM.cols[i].d) : []);
+        if (pick.checked) ui.labPick.add(pick.dataset.pick); else ui.labPick.delete(pick.dataset.pick);
         renderCol2(); return;
       }
       const ck = e.target.closest && e.target.closest('.labck');
@@ -857,13 +874,14 @@ const PNW_VIEW = (() => {
     // 一鍵帶入用：上一篇之後的新抽血日，整理成 note 的表格文字（不受目前翻到哪一頁影響）
     function labNewText() {
       const page = ui.labPage; ui.labPage = 0;
-      let m; try { m = labModel(8); } finally { ui.labPage = page; }
-      if (!m || !m.newIdx.length) return { text: '', days: '' };
-      return { text: m.groups.map((g) => fmtGroup(g, m.newIdx, m)).filter(Boolean).join('\n'), days: m.newIdx.map((i) => m.cols[i].d).join('、') };
+      let m; try { m = labModel(ui.labPick ? 120 : 8); } finally { ui.labPage = page; }
+      const idx = m ? pickIdx(m) : [];
+      if (!idx.length) return { text: '', days: '' };
+      return { text: m.groups.map((g) => fmtGroup(g, idx, m)).filter(Boolean).join('\n'), days: idx.map((i) => m.cols[i].d).join('、') };
     }
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
     const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length }; };
-    return { debug, render, say, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    return { debug, render, say, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();

@@ -134,3 +134,83 @@ test('P 真正缺結果時仍標在 Renal & e-；不誤認 PCT 或 PTT', () => {
   const other = run('', [order('Procalcitonin', 1117), order('PTT', 1117)]);
   assert.doesNotMatch(other.lab, /Renal & e-/);
 });
+
+test('抽血醫囑隔天被「修改」改期：原本那天不列 pending', () => {
+  const moved = (name, day) => ({ ...order(name, day), act: '修改' });
+  const text = table('Hemogram', ['WBC', 'Hb', 'MCV', 'Plt'], ['7.49', '9.7', '98.6', '206'], '11/20') + '\n' + table('Others', ['Tacrolimus'], ['6.1'], '11/20');
+  const names = ['CBC & platelet (Specimen:BLO)', 'Tacrolimus, FK-506 (Specimen:BLO)'];
+  const r = PNLab.process(text, '', [...names.map((n) => order(n, 1119)), ...names.map((n) => moved(n, 1120))], [], 1122);
+  assert.doesNotMatch(r.lab, /11\/19/);
+  assert.doesNotMatch(r.lab, /pending/);
+  // 沒有改期的醫囑，真的缺結果仍列 pending
+  const still = PNLab.process(text, '', [order('CBC & platelet (Specimen:BLO)', 1119)], [], 1122);
+  assert.match(still.lab, /11\/19\s+pending/);
+});
+
+test('隱藏的項目不進表格、不列 pending；整組隱藏時整組不出現', () => {
+  const text = table('Hemogram', ['WBC', 'Hb'], ['7.49', '9.7'], '11/20') + '\n' + table('DC', ['Lym.', 'Mono.'], ['13.4', '10.1'], '11/20');
+  const r = PNLab.process(text, '', [order('CBC & platelet (Specimen:BLO)', 1121)], [], 1122, { hide: ['Lym.', 'Mono.', 'Hb', 'WBC', 'MCV', 'Plt'] });
+  assert.doesNotMatch(r.lab, /#\. DC|Lym|Hb|WBC/);
+  assert.doesNotMatch(r.lab, /pending/);
+  const shown = PNLab.process(text, '', [], [], 1122);
+  assert.match(shown.lab, /#\. DC/);
+});
+
+test('嘔吐物潛血不放 Stool，列在 Others 並標檢體', () => {
+  const r = run(table('Stool', ['O.B.'], ['1+'], '11/16'), [order('Occult blood(o-tolidine) (Specimen:VOM)', 1117)]);
+  assert.doesNotMatch(r.lab.split('#. Others')[0], /pending/);
+  assert.match(r.lab, /#\. Others\n11\/17\s+pending \(Occult blood \(vomitus\)\)/);
+});
+
+test('未發報告頁沒有同種檢體登記：寫 not collected；有登記或沒載入：仍寫 pending', () => {
+  const ms = (md, h = 10) => +new Date(2026, Math.floor(md / 100) - 1, md % 100, h);
+  const orders = [order('Occult blood(o-tolidine) (Specimen:VOM)', 1119)];
+  const bronch = [{ t: ms(1120), spec: 'BRONCHIAL WASHING' }];
+  const nc = PNLab.process('', '', orders, [], 1122, { unconfirmed: bronch });
+  assert.match(nc.lab, /11\/19\s+not collected \(Occult blood \(vomitus\)\)/);
+  const got = PNLab.process('', '', orders, [], 1122, { unconfirmed: [...bronch, { t: ms(1119, 15), spec: 'Vomitus' }] });
+  assert.match(got.lab, /11\/19\s+pending/);
+  const unknown = PNLab.process('', '', orders, [], 1122);
+  assert.match(unknown.lab, /11\/19\s+pending/);
+  // 認不出檢體代碼時不猜
+  const noSpec = PNLab.process('', '', [order('Some odd test', 1119)], [], 1122, { unconfirmed: [] });
+  assert.match(noSpec.lab, /11\/19\s+pending/);
+});
+
+test('培養醫囑：同種檢體沒登記寫 not collected，上一篇的 not collected 下次仍會再帶', () => {
+  const ms = (md) => +new Date(2026, Math.floor(md / 100) - 1, md % 100, 10);
+  const orders = [order('Common aerobic pathogen culture (Specimen:SPUSITE:)', 1121)];
+  const nc = PNLab.process('', '', orders, [], 1122, { unconfirmed: [{ t: ms(1120), spec: 'BRONCHIAL WASHING' }] });
+  assert.deepEqual(nc.pathogen.map((e) => [e.label, e.res]), [['Sp/C', 'not collected']]);
+  const got = PNLab.process('', '', orders, [], 1122, { unconfirmed: [{ t: ms(1121), spec: 'SPUTUM (EXPECTORATED)' }] });
+  assert.equal(got.pathogen[0].res, 'pending');
+  // BLOSITE: 這種寫法只取前三碼
+  const blood = PNLab.process('', '', [order('CBC & platelet (Specimen:BLOSITE:)', 1121)], [], 1122, { unconfirmed: [] });
+  assert.match(blood.lab, /11\/21\s+not collected/);
+});
+
+test('勾選帶入的抽血日：只帶勾選的日子；沒勾的日子有結果時不另列 pending', () => {
+  const text = '#. Hemogram\n       WBC   Hb\n11/18  6.1   9.9\n11/20  7.49  9.7\n11/21  8.0   9.5';
+  const r = PNLab.process(text, '', [order('CBC & platelet (Specimen:BLO)', 1121)], [], 1122, { days: [1118, 1120] });
+  assert.match(r.lab, /11\/18/);
+  assert.match(r.lab, /11\/20/);
+  assert.doesNotMatch(r.lab, /11\/21/);
+  const none = PNLab.process(text, '', [], [], 1122, { days: [] });
+  assert.equal(none.lab, '');
+  const dflt = PNLab.process(text, '[Lab]\n#. Hemogram\n       WBC\n11/18  6.1', [], [], 1122);
+  assert.doesNotMatch(dflt.lab, /11\/18/);
+  assert.match(dflt.lab, /11\/21/);
+});
+
+test('Bilirubin, total／direct、Total Protein 對到 Liver；有結果不列 pending 或 not collected', () => {
+  const text = '#. Liver\n       ALT  T-Bil  D-Bil  TP\n11/18  20   1.2    0.4    -\n11/20  22   1.1    -      6.5\n#. Others\n       HbA1c\n11/19  6.1';
+  const orders = [order('Bilirubin, direct (Specimen:BLOSITE:)', 1118), order('Bilirubin, total (SITE:Specimen:BLO)', 1118), order('Total Protein(STAT) (SITE:Specimen:BLO)', 1120), order('HbA1c (Specimen:BLO)', 1119)];
+  const r = PNLab.process(text, '', orders, [], 1122, { unconfirmed: [] });
+  assert.doesNotMatch(r.lab, /pending|not collected/);
+});
+
+test('當天血液已有結果：對照不到的抽血醫囑最多寫 pending，不寫 not collected', () => {
+  const text = '#. Hemogram\n       WBC\n11/18  6.1';
+  const r = PNLab.process(text, '', [order('Some rare assay (Specimen:BLO)', 1118)], [], 1122, { unconfirmed: [] });
+  assert.match(r.lab, /11\/18\s+pending \(Some rare assay\)/);
+});

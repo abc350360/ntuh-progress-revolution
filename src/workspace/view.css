@@ -167,7 +167,9 @@ tbody tr { border-top: 1px solid var(--line-soft); }
 .btn:hover { border-color: #9fb3b7; background: var(--head); }
 .btn[aria-pressed="true"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }
 .lab thead th { top: 30px; }
-.lab thead tr:last-child th { top: 51px; font-size: 11px; color: var(--ink-3); }
+.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }
+.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }
 .lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }
 .lab .g td:last-child { text-align: right; padding: 0 1px; }
 .lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }

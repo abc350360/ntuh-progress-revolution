@@ -77,6 +77,7 @@ ul { list-style: none; }
 .tl-tick { stroke: var(--line-soft); }
 .tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }
 .tl-band { fill: var(--ok); opacity: .09; }
+.tl-gut { fill: var(--head); }
 #tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
 #tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }
 #tlSvg text.lo { fill: var(--lo); font-weight: 650; }

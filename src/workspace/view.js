@@ -205,7 +205,9 @@ const PNW_VIEW = (() => {
       if (!W) return;
       const NOW = now(), LAST = base();
       const t0 = NOW - ui.range * H, t1 = NOW + ui.range * H * 0.012;
-      const x = (t) => ((t - t0) / (t1 - t0)) * W;
+      // 左邊留一條窄欄放各列的刻度數字，資料從欄的右邊開始畫，兩者才不會疊在一起
+      const GUT = 24;
+      const x = (t) => GUT + ((t - t0) / (t1 - t0)) * (W - GUT);
       const Y = {}; let y = 0;
       rows.forEach((r) => { Y[r.id] = { y, h: r.h }; y += r.h; });
       const bodyH = y, total = y + AXIS_H;
@@ -213,8 +215,10 @@ const PNW_VIEW = (() => {
       const vit = all.filter((v) => v.t >= t0 - 8 * H && v.t <= t1);
       const inWin = all.filter((v) => v.t >= t0 && v.t <= t1);
       const f = (n) => n.toFixed(1);
-      let s = `<defs><clipPath id="tlClip"><rect x="0" y="0" width="${W}" height="${bodyH}"/></clipPath></defs>`;
-      const xs = Math.max(0, x(LAST));
+      let s = `<defs><clipPath id="tlClip"><rect x="${GUT}" y="0" width="${W - GUT}" height="${bodyH}"/></clipPath></defs>`;
+      s += `<rect class="tl-gut" x="0" y="0" width="${GUT}" height="${bodyH}"/>`;
+      let axS = '';   // 刻度字畫在裁切範圍外（窄欄裡），最後才加
+      const xs = Math.max(GUT, x(LAST));
       if (xs < W) s += `<rect class="tl-since" x="${f(xs)}" y="0" width="${f(W - xs)}" height="${bodyH}"/>`;
       const dayW = x(t0 + DAY) - x(t0);
       const every = Math.max(1, Math.ceil(56 / dayW));       // 天數多的時候隔幾天才標一次日期
@@ -241,16 +245,16 @@ const PNW_VIEW = (() => {
       const scale = (row, lo, hi, pt = 5, pb = 5) => (v) => row.y + pt + ((hi - Math.min(hi, Math.max(lo, v))) / (hi - lo)) * (row.h - pt - pb);
       const poly = (pts, cls) => (pts.length > 1 ? `<polyline class="tl-line ${cls}" points="${pts.map((p) => `${f(p[0])},${f(p[1])}`).join(' ')}"/>` : '');
       // 每列用固定的臨床刻度（不隨病人自動縮放，嚴重度才能跨天、跨病人比較），淡色帶是正常範圍，左邊標範圍的界線
-      const band = (yf, lo, hi) => `<rect class="tl-band" x="0" width="${W}" y="${f(yf(hi))}" height="${f(yf(lo) - yf(hi))}"/>`;
-      const axl = (yf, v) => `<text class="ax" x="3" y="${f(yf(v) + 3.5)}">${v}</text>`;
+      const band = (yf, lo, hi) => `<rect class="tl-band" x="${GUT}" width="${W - GUT}" y="${f(yf(hi))}" height="${f(yf(lo) - yf(hi))}"/>`;
+      const axl = (yf, v) => { axS += `<text class="ax" x="${GUT - 3}" y="${f(yf(v) + 3.5)}" text-anchor="end">${v}</text>`; return ''; };
       // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
       // 範圍左邊外面的點（為了線連續才畫）不標，不然標籤會被夾進範圍內、看起來像是範圍內的值
       // 偏高的標在點上方，偏低的標在點右邊（點已經貼近列底）
       const peaks = (row, pts, yv, dev, txt, cls, low, gap = 34) => {
         const placed = []; let out = '';
         pts.filter((p) => p.t >= t0).map((p) => [p, dev(p)]).filter((o) => o[1] > 0).sort((a, b) => b[1] - a[1]).forEach(([p]) => {
-          // 左邊留給刻度字，右邊不要被切掉；夾完位置再檢查會不會跟已標的重疊
-          const lx = low ? Math.min(W - 40, Math.max(24, x(p.t) + 6)) : Math.min(W - 16, Math.max(36, x(p.t)));
+          // 左右都不要被切掉；夾完位置再檢查會不會跟已標的重疊
+          const lx = low ? Math.min(W - 40, Math.max(GUT + 2, x(p.t) + 6)) : Math.min(W - 16, Math.max(GUT + 14, x(p.t)));
           if (placed.some((q) => Math.abs(q - lx) < gap)) return; placed.push(lx);
           const yy = Math.max(row.y + 10, Math.min(row.y + row.h - 2, low ? yv(p) + 3.5 : yv(p) - 5));
           out += `<text class="${cls} lab" x="${f(lx)}" y="${f(yy)}"${low ? '' : ' text-anchor="middle"'}>${txt(p)}</text>`;
@@ -260,7 +264,7 @@ const PNW_VIEW = (() => {
       if (Y.t) {
         const yt = scale(Y.t, 35, 40.5, 13, 4);
         const pts = vit.filter((v) => v.temp != null);
-        s += band(yt, 36, 38) + `<line class="tl-thr" x1="0" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
+        s += band(yt, 36, 38) + `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
         s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't');
         pts.forEach((v) => {
           const c = v.temp >= 39 ? 'hi crit' : v.temp >= 38 ? 'hi' : v.temp < 36 ? 'lo' : '';
@@ -348,13 +352,13 @@ const PNW_VIEW = (() => {
           s += '</g>';
         });
       }
-      s += '</g>';
+      s += '</g>' + axS;
       if (ui.pin != null && ui.pin >= t0 && ui.pin <= t1) s += `<line class="tl-pin" x1="${f(x(ui.pin))}" x2="${f(x(ui.pin))}" y1="0" y2="${bodyH}"/>`;
       s += `<rect class="tl-dayhi" id="tlDayHi" y="0" height="${bodyH}" width="0"/><line class="tl-cross" id="tlCross" y1="0" y2="${bodyH}" x1="-10" x2="-10"/>`;
       const svg = $('#tlSvg');
       svg.setAttribute('viewBox', `0 0 ${W} ${total}`); svg.setAttribute('height', total);
       svg.innerHTML = s;
-      geo = { W, t0, t1, x, bodyH };
+      geo = { W, GUT, t0, t1, x, bodyH };
       // 圖例
       const last = (k) => [...all].reverse().find((v) => v[k] != null);
       const rng = (k) => { const a = inWin.map((v) => v[k]).filter((v) => v != null); return a.length ? [Math.min(...a), Math.max(...a)] : null; };
@@ -865,7 +869,7 @@ const PNW_VIEW = (() => {
     const recordAt = (e) => {
       if (!geo || !(M.vitals || []).length) return null;
       const px = e.clientX - plot.getBoundingClientRect().left;
-      const t = geo.t0 + (px / geo.W) * (geo.t1 - geo.t0);
+      const t = geo.t0 + ((px - geo.GUT) / (geo.W - geo.GUT)) * (geo.t1 - geo.t0);
       let best = null;
       for (const v of M.vitals) if (!best || Math.abs(v.t - t) < Math.abs(best.t - t)) best = v;
       return !best || best.t < geo.t0 || Math.abs(best.t - t) > (geo.t1 - geo.t0) * 0.06 ? null : best;

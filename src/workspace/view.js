@@ -198,7 +198,7 @@ const PNW_VIEW = (() => {
     const tubeLine = (l) => `${l.name.replace(/[（(].*$/, '').trim() || l.name}${fin(l.since) ? ` since ${md(l.since)} (D${dayNo(l.since)})` : ''}`;
     function drawTimeline() {
       const L = lanes();
-      const ROWS = [{ id: 't', h: 44 }, { id: 'hr', h: 26 }, { id: 'bp', h: 28 }, { id: 'sp', h: 22 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
+      const ROWS = [{ id: 't', h: 52 }, { id: 'hr', h: 44 }, { id: 'bp', h: 44 }, { id: 'sp', h: 30 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
       const AXIS_H = 20;
       const rows = ROWS.filter((r) => !ui.compact || ['t', 'abx', 'cx'].includes(r.id));
       const W = $('#tlPlot').clientWidth;
@@ -240,39 +240,63 @@ const PNW_VIEW = (() => {
       s += '<g clip-path="url(#tlClip)">';
       const scale = (row, lo, hi, pt = 5, pb = 5) => (v) => row.y + pt + ((hi - Math.min(hi, Math.max(lo, v))) / (hi - lo)) * (row.h - pt - pb);
       const poly = (pts, cls) => (pts.length > 1 ? `<polyline class="tl-line ${cls}" points="${pts.map((p) => `${f(p[0])},${f(p[1])}`).join(' ')}"/>` : '');
-      if (Y.t) {
-        const yt = scale(Y.t, 35.6, 40, 13, 5);
-        const pts = vit.filter((v) => v.temp != null);
-        s += `<line class="tl-thr" x1="0" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>`;
-        s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't');
-        let lastLab = -99;
-        pts.forEach((v) => {
-          const hot = v.temp >= 38;
-          s += `<circle class="tl-dot t ${hot ? 'hi' : ''}" cx="${f(x(v.t))}" cy="${f(yt(v.temp))}" r="${hot ? 3.2 : 2.2}"/>`;
-          if (hot && x(v.t) - lastLab > 26) { s += `<text class="hi" x="${f(x(v.t))}" y="${f(yt(v.temp) - 6)}" text-anchor="middle">${v.temp.toFixed(1)}</text>`; lastLab = x(v.t); }
+      // 每列用固定的臨床刻度（不隨病人自動縮放，嚴重度才能跨天、跨病人比較），淡色帶是正常範圍，左邊標範圍的界線
+      const band = (yf, lo, hi) => `<rect class="tl-band" x="0" width="${W}" y="${f(yf(hi))}" height="${f(yf(lo) - yf(hi))}"/>`;
+      const axl = (yf, v) => `<text class="ax" x="3" y="${f(yf(v) + 3.5)}">${v}</text>`;
+      // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
+      // 範圍左邊外面的點（為了線連續才畫）不標，不然標籤會被夾進範圍內、看起來像是範圍內的值
+      // 偏高的標在點上方，偏低的標在點右邊（點已經貼近列底）
+      const peaks = (row, pts, yv, dev, txt, cls, low, gap = 34) => {
+        const placed = []; let out = '';
+        pts.filter((p) => p.t >= t0).map((p) => [p, dev(p)]).filter((o) => o[1] > 0).sort((a, b) => b[1] - a[1]).forEach(([p]) => {
+          // 左邊留給刻度字，右邊不要被切掉；夾完位置再檢查會不會跟已標的重疊
+          const lx = low ? Math.min(W - 40, Math.max(24, x(p.t) + 6)) : Math.min(W - 16, Math.max(36, x(p.t)));
+          if (placed.some((q) => Math.abs(q - lx) < gap)) return; placed.push(lx);
+          const yy = Math.max(row.y + 10, Math.min(row.y + row.h - 2, low ? yv(p) + 3.5 : yv(p) - 5));
+          out += `<text class="${cls} lab" x="${f(lx)}" y="${f(yy)}"${low ? '' : ' text-anchor="middle"'}>${txt(p)}</text>`;
         });
-        s += `<text x="${W - 4}" y="${f(yt(38) - 3)}" text-anchor="end">38</text>`;
+        return out;
+      };
+      if (Y.t) {
+        const yt = scale(Y.t, 35, 40.5, 13, 4);
+        const pts = vit.filter((v) => v.temp != null);
+        s += band(yt, 36, 38) + `<line class="tl-thr" x1="0" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
+        s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't');
+        pts.forEach((v) => {
+          const c = v.temp >= 39 ? 'hi crit' : v.temp >= 38 ? 'hi' : v.temp < 36 ? 'lo' : '';
+          s += `<circle class="tl-dot t ${c}" cx="${f(x(v.t))}" cy="${f(yt(v.temp))}" r="${v.temp >= 39 ? 3.8 : c ? 3 : 2.2}"/>`;
+        });
+        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), 'hi');
+        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), 'lo', true);
       }
       if (Y.hr) {
-        const yh = scale(Y.hr, 45, 150);
+        const yh = scale(Y.hr, 40, 160, 9, 3);
         const pts = vit.filter((v) => v.hr != null);
+        s += band(yh, 60, 100) + axl(yh, 100) + axl(yh, 60);
         s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '');
-        pts.forEach((v) => { if (v.hr >= 110 || v.hr < 50) s += `<circle class="tl-dot ${v.hr >= 110 ? 'hi' : 'lo'}" cx="${f(x(v.t))}" cy="${f(yh(v.hr))}" r="2.4"/>`; });
+        pts.forEach((v) => {
+          const c = v.hr > 100 ? 'hi' : v.hr < 60 ? 'lo' : '';
+          if (c) s += `<circle class="tl-dot ${c}" cx="${f(x(v.t))}" cy="${f(yh(v.hr))}" r="${v.hr >= 130 || v.hr < 45 ? 3.6 : 2.4}"/>`;
+        });
+        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, 'hi');
+        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 50 - v.hr, (v) => v.hr, 'lo', true);
       }
       if (Y.bp) {
-        const yb = scale(Y.bp, 40, 190, 4, 4);
-        vit.filter((v) => v.sys != null).forEach((v) => { s += `<line class="tl-bp" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
+        const yb = scale(Y.bp, 40, 200, 9, 3);
+        const pts = vit.filter((v) => v.sys != null);
+        s += band(yb, 90, 140) + axl(yb, 140) + axl(yb, 90);
+        pts.forEach((v) => { s += `<line class="tl-bp ${v.sys < 90 ? 'lo' : v.sys >= 180 ? 'hi' : ''}" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
+        s += poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
+        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => v.sys - 160, (v) => v.sys, 'hi');
+        s += peaks(Y.bp, pts, (v) => (yb(v.sys) + yb(v.dia)) / 2, (v) => 90 - v.sys, (v) => `${v.sys}/${v.dia}`, 'lo', true, 44);
       }
       if (Y.sp) {
-        const ysp = scale(Y.sp, 85, 100, 4, 4);
+        const ysp = scale(Y.sp, 80, 100, 4, 4);
         const pts = vit.filter((v) => v.spo2 != null);
+        s += band(ysp, 94, 100) + axl(ysp, 94);
         s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '');
-        let lastLab = -99;
-        pts.forEach((v) => {
-          if (v.spo2 >= 94) return;
-          s += `<circle class="tl-dot lo" cx="${f(x(v.t))}" cy="${f(ysp(v.spo2))}" r="2.6"/>`;
-          if (x(v.t) - lastLab > 24) { s += `<text class="val" x="${f(x(v.t) + 5)}" y="${f(ysp(v.spo2) + 2)}">${v.spo2}</text>`; lastLab = x(v.t); }
-        });
+        pts.forEach((v) => { if (v.spo2 < 94) s += `<circle class="tl-dot lo" cx="${f(x(v.t))}" cy="${f(ysp(v.spo2))}" r="${v.spo2 < 90 ? 3.6 : 2.6}"/>`; });
+        s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 94 - v.spo2, (v) => v.spo2, 'lo', true);
       }
       if (Y.io && M.io) {
         const r = Y.io, baseY = r.y + r.h - 3, maxH = r.h - 17;
@@ -339,7 +363,7 @@ const PNW_VIEW = (() => {
       const PIN = ui.pin;
       const pick = (k) => (PIN != null ? nearField(k, PIN) : last(k));
       const lt = pick('temp'), lh = pick('hr'), lb = pick('sys'), ls = pick('spo2'), lr = pick('rr');
-      const tR = rng('temp'), hR = rng('hr'), sR = rng('spo2');
+      const tR = rng('temp'), hR = rng('hr'), sR = rng('spo2'), bR = rng('sys');
       const days = (M.io && M.io.days) || [];
       const full = days.filter((d) => !d.partial).pop(), part = days.filter((d) => d.partial).pop();
       const w = M.weights || []; const lw = w[w.length - 1], pw = [...w].reverse().find((r) => lw && dayStart(r.ms) < dayStart(lw.ms));
@@ -357,10 +381,16 @@ const PNW_VIEW = (() => {
       };
       curVs = { text: vsText, when: PIN != null ? `${md(PIN)} ${hm(PIN)} ` : '最後一筆' };
       const dash = '<span class="s">—</span>';
+      // 上次發燒（≥ 38 °C）：在抓到的全部生命徵象裡找，不只看時間軸目前的範圍；沒有的話寫出查了幾天
+      const fev = [...all].reverse().find((v) => v.temp != null && v.temp >= 38);
+      const t0all = (all.find((v) => v.temp != null) || {}).t;
+      const ago = (t) => { const d = Math.round((dayStart(NOW) - dayStart(t)) / DAY); return d <= 0 ? '今天' : d === 1 ? '昨天' : `${d} 天前`; };
+      const fevHtml = fev ? `<span class="fev hi" title="最後一次 ≥ 38 °C：${md(fev.t)} ${hm(fev.t)} ${fev.temp.toFixed(1)} °C">上次發燒 ${md(fev.t)}（${ago(fev.t)}）${fev.temp.toFixed(1)}</span>`
+        : t0all != null ? `<span class="fev" title="${md(t0all)} 起的體溫紀錄都低於 38 °C">${Math.max(1, Math.round((NOW - t0all) / DAY))} 天內無發燒（${md(t0all)} 起）</span>` : '';
       const html = {
-        t: `<span class="n">體溫</span>${lt ? `<span class="v ${lt.temp >= 38 ? 'hi' : ''}">${lt.temp.toFixed(1)}</span><span class="s">${PIN != null ? `${md(lt.t)} ${hm(lt.t)}` : tR ? 'Tmax ' + tR[1].toFixed(1) : hm(lt.t)}</span>` : dash}${insBtn(vsText, PIN != null ? `[V/S] ${md(PIN)} ${hm(PIN)} 的數值` : '[V/S] 最後一筆與體重趨勢')}`,
+        t: `<span class="n">體溫</span>${lt ? `<span class="v ${lt.temp >= 38 ? 'hi' : ''}">${lt.temp.toFixed(1)}</span><span class="s">${PIN != null ? `${md(lt.t)} ${hm(lt.t)}` : tR ? 'Tmax ' + tR[1].toFixed(1) : hm(lt.t)}</span>` : dash}${insBtn(vsText, PIN != null ? `[V/S] ${md(PIN)} ${hm(PIN)} 的數值` : '[V/S] 最後一筆與體重趨勢')}${fevHtml}`,
         hr: `<span class="n">心跳</span>${lh ? `<span class="v">${lh.hr}</span><span class="s">${hR ? hR[0] + '–' + hR[1] : ''}</span>` : dash}`,
-        bp: `<span class="n">血壓</span>${lb ? `<span class="v">${lb.sys}/${lb.dia}</span><span class="s">${md(lb.t)} ${hm(lb.t)}</span>` : dash}`,
+        bp: `<span class="n">血壓</span>${lb ? `<span class="v ${lb.sys < 90 ? 'lo' : lb.sys >= 180 ? 'hi' : ''}">${lb.sys}/${lb.dia}</span><span class="s">${PIN != null ? `${md(lb.t)} ${hm(lb.t)}` : bR ? 'SBP ' + bR[0] + '–' + bR[1] : hm(lb.t)}</span>` : dash}`,
         sp: `<span class="n">SpO₂</span>${ls ? `<span class="v ${ls.spo2 < 94 ? 'lo' : ''}">${ls.spo2}%</span><span class="s">${sR ? '最低 ' + sR[0] + '%' : ''}${lr ? ' · RR ' + lr.rr : ''}</span>` : dash}`,
         io: `<span class="n">I/O</span>${full ? `<span class="v ${full.net < 0 ? 'lo' : ''}">${signed(full.net)}</span><span class="s">${md(full.ms)}${part ? ' · 今 ' + signed(part.net) + '*' : ''}</span>` : `<span class="s">${M.loading.has('io') ? '載入中' : '無紀錄'}</span>`}`,
         wt: `<span class="n">體重</span>${lw ? `<span class="v">${lw.kg.toFixed(1)}</span><span class="s">kg · ${md(lw.ms)}${pw ? ' · ' + signed(+(lw.kg - pw.kg).toFixed(1)).replace(/(\d+)$/, (lw.kg - pw.kg).toFixed(1).replace('-', '')) : ''}</span>` : dash}`,
@@ -368,7 +398,7 @@ const PNW_VIEW = (() => {
         cx: `<span class="n">培養</span><span class="v">${nPend}</span><span class="s">份未發</span>`,
       };
       const rangeLabel = ui.range === 24 ? '近 24 小時' : `近 ${Math.round(ui.range / 24)} 天`;
-      $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : ''} ${PIN != null && ['t', 'hr', 'bp', 'sp'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px">${html[r.id]}</div>`).join('')
+      $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : r.id === 't' ? 't' : ''} ${PIN != null && ['t', 'hr', 'bp', 'sp'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px">${html[r.id]}</div>`).join('')
         + `<div class="tl-leg axis" style="height:${AXIS_H}px"><span ${M.vitalsNote ? `class="lim" title="多天的生命徵象查詢失敗（${esc(M.vitalsNote)}），目前只有近 2 天左右的數值"` : ''}>${rangeLabel}${M.vitalsNote ? '（生命徵象僅近 2 天）' : ''}</span>${PIN != null ? `<button class="linkbtn" type="button" id="btnUnpin" title="回到顯示最後一筆">已選 ${md(PIN)} ${hm(PIN)} · 取消</button>` : '<span title="點圖上的時間點，圖例和插入的 V/S 會改用那個時間的數值">點圖可選時間點</span>'}</div>`;
       if (ui.dayHi) highlightDay(ui.dayHi);
     }

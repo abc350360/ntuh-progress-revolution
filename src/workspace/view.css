@@ -65,6 +65,9 @@ ul { list-style: none; }
 .tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }
 .tl-leg .ib { margin-left: auto; }
+.tl-leg.t { flex-wrap: wrap; align-content: center; row-gap: 1px; }
+.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }
 .tl-plot { position: relative; min-width: 0; }
 #tlSvg { display: block; width: 100%; }
 #tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -73,6 +76,14 @@ ul { list-style: none; }
 .tl-day { stroke: var(--line); }
 .tl-tick { stroke: var(--line-soft); }
 .tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }
+.tl-band { fill: var(--ok); opacity: .09; }
+#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }
+#tlSvg text.lo { fill: var(--lo); font-weight: 650; }
+.tl-line.sys { stroke: var(--ink-2); stroke-width: 1; opacity: .5; }
+.tl-bp.hi { stroke: var(--hi); }
+.tl-bp.lo { stroke: var(--lo); }
+.tl-dot.crit { stroke-width: 2; }
 .tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }
 .tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }
 .tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }

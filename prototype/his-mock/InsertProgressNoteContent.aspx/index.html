@@ -120,10 +120,15 @@ if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_Pnl
   const dnum = (k) => { const d = new Date(d0 + k * DAY); return (d.getMonth() + 1) * 100 + d.getDate(); };
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const vitals = [];
+  // 最後兩天惡化：心跳、呼吸變快，血壓往下掉，給氧從 room air 一路加到 HFNC（o2 是抓取後的格式，'-%,2L' 會變成 ',2L'）
   for (let t = now - 7 * DAY; t < now; t += 4 * H + Math.round(rnd() * H)) {
-    const v = { t, temp: +(36.6 + rnd() * 0.8 + (rnd() > 0.85 ? 1.3 : 0)).toFixed(1), hr: Math.round(80 + rnd() * 40), rr: Math.round(16 + rnd() * 6) };
-    if (rnd() > 0.35) { v.sys = Math.round(105 + rnd() * 30); v.dia = Math.round(58 + rnd() * 18); }
-    if (rnd() > 0.3) { v.spo2 = Math.round(91 + rnd() * 8); v.o2 = '40%,10L'; }
+    const late = Math.max(0, (t - (now - 2 * DAY)) / (2 * DAY));
+    const v = { t, temp: +(36.6 + rnd() * 0.8 + (rnd() > 0.85 ? 1.3 : 0)).toFixed(1), hr: Math.round(78 + rnd() * 18 + late * 40), rr: Math.round(15 + rnd() * 5 + late * 9) };
+    if (rnd() > 0.25) { v.sys = Math.round(118 + rnd() * 22 - late * 40); v.dia = Math.round(62 + rnd() * 14 - late * 16); if (rnd() > 0.4) v.map = Math.round((v.sys + 2 * v.dia) / 3); }
+    if (rnd() > 0.2) {
+      v.spo2 = Math.round(95 + rnd() * 4 - late * 5);
+      v.o2 = t < now - 3 * DAY ? '' : t < now - 2 * DAY ? ',2L' : t < now - 1.2 * DAY ? ',5L' : t < now - 0.6 * DAY ? '60%,10L' : '50%,40L';
+    }
     vitals.push(v);
   }
   const keys = [md(-5) + ' 12:29', md(-4) + ' 14:29', md(-3) + ' 08:07', md(-2) + ' 17:38', md(0) + ' 05:40'];
@@ -140,7 +145,7 @@ if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_Pnl
     abx: [{ name: 'Mepem', generic: 'Meropenem Trihydrate', dose: '1000 mg IV Q12H', start: d0 - DAY, end: null }, { name: 'Ocillina', generic: 'Oxacillin Sodium', dose: '2000 mg IV Q4H', start: d0 - 2 * DAY, end: null }, { name: 'Supecef', generic: 'Cefepime HCl', dose: '2000 mg IV Q12H', start: d0 - 5 * DAY, end: d0 - DAY }],
     meds: { today: [{ id: '1', name: 'Musco 30 mg/tab', generic: 'Ambroxol', dose: '1 tab', route: 'PO', freq: 'TID', start: d0 - 9 * DAY, end: null, atc: ['R05CB06'] }, { id: '2', name: 'Aldactone 25 mg/tab', generic: '', dose: '1 tab', route: 'PO', freq: 'BID', start: d0 - DAY + 16 * H, end: null, atc: ['C03DA01'] }, { id: '3', name: 'Paracetamol 1000 mg/100 mL /vial', generic: '', dose: '500 mg', route: 'IF', freq: 'Q6HPRN', start: d0 - 4 * DAY, end: null, atc: ['N02BE01'] }],
       given: [{ ms: d0 - DAY + 19 * H, id: '3', name: 'Paracetamol 1000 mg/100 mL /vial', dose: '500mg', freq: 'Q6HPRN', route: 'IF' }, { ms: d0 + 1 * H, id: '3', name: 'Paracetamol 1000 mg/100 mL /vial', dose: '500mg', freq: 'Q6HPRN', route: 'IF' }] },
-    orders: { items: [{ ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '接觸隔離-VRE (Frequency:ASORDER細項:解除條件：anal swab連3次不同日陰性。醫囑選項:)', end: '' }, { ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '空氣隔離-TB (Frequency:ASORDER醫囑選項:)', end: '' }, { ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '加強版飛沫+接觸隔離-COVID-19 (Frequency:ASORDER醫囑選項:)', end: '' }, { ms: d0 - DAY + 7 * H, type: '', act: '新增', name: '取消「加強版飛沫+接觸隔離-COVID-19」 (Frequency:STAT醫囑選項:)', end: '' }, { ms: d0 - DAY + 15.7 * H, type: '處方', act: '新增', name: 'Amino Acid 7%, Glucose 7.5%, Electrolyte【(PPN) Bfluid】1000 mL IF QD', end: '' }, { ms: d0 + 9.3 * H, type: '處方', act: '刪除', name: 'Albumin【AlbuRx 25 12.5 g/50 mL】25 g IF QD', end: '' }, { ms: d0 + 9 * H, type: '檢驗', act: '新增', name: 'CBC', end: '' }], rows: [
+    orders: { items: [{ ms: d0 - 2 * DAY + 9 * H, type: '檢查', act: '新增', name: '心臟超音波 (隔離病人，請床邊執行)', end: '' }, { ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '接觸隔離-VRE (Frequency:ASORDER細項:解除條件：anal swab連3次不同日陰性。醫囑選項:)', end: '' }, { ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '空氣隔離-TB (Frequency:ASORDER醫囑選項:)', end: '' }, { ms: d0 - 3 * DAY + 10 * H, type: '', act: '新增', name: '加強版飛沫+接觸隔離-COVID-19 (Frequency:ASORDER醫囑選項:)', end: '' }, { ms: d0 - DAY + 7 * H, type: '', act: '新增', name: '取消「加強版飛沫+接觸隔離-COVID-19」 (Frequency:STAT醫囑選項:)', end: '' }, { ms: d0 - DAY + 15.7 * H, type: '處方', act: '新增', name: 'Amino Acid 7%, Glucose 7.5%, Electrolyte【(PPN) Bfluid】1000 mL IF QD', end: '' }, { ms: d0 + 9.3 * H, type: '處方', act: '刪除', name: 'Albumin【AlbuRx 25 12.5 g/50 mL】25 g IF QD', end: '' }, { ms: d0 + 9 * H, type: '檢驗', act: '新增', name: 'CBC', end: '' }], rows: [
       { type: '影醫', act: '新增', startDay: dnum(0), startMd: md(0), name: 'Chest CT without contrast (Indication:Staging小部位:LUNGS/PLEURA)' },
       { type: '影醫', act: '新增', startDay: dnum(0), startMd: md(0), name: 'Chest : PA View (Standing)(入院檢查)' },
       { type: '影醫', act: '新增', startDay: dnum(-3), startMd: md(-3), name: 'Chest : AP View (Supine)' }] },

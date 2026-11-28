@@ -2839,7 +2839,7 @@ const PNW_HIS = (() => {
         if ((m = t.match(/\bT:\s*([\d.]+)/))) r.temp = +m[1];
         if ((m = t.match(/\bP:\s*(\d+)/))) r.hr = +m[1];
         if ((m = t.match(/\bR:\s*(\d+)/))) r.rr = +m[1];
-        if ((m = t.match(/BP:\s*(\d+)\s*\/\s*(\d+)/))) { r.sys = +m[1]; r.dia = +m[2]; }
+        if ((m = t.match(/BP:\s*(\d+)\s*\/\s*(\d+)(?:\s*\(\s*(\d+)\s*\))?/))) { r.sys = +m[1]; r.dia = +m[2]; if (m[3]) r.map = +m[3]; }
         if ((m = t.match(/SpO2:\s*(\d+)\s*%(?:\(([^)]*)\))?/i))) { r.spo2 = +m[1]; r.o2 = (m[2] || '').replace(/,\s*$/, ''); }
         if ((m = t.match(/Pain score:\s*(\d+)/i))) r.pain = +m[1];
       }
@@ -3228,7 +3228,8 @@ const PNW_HIS = (() => {
           if (m[2]) o.hr = +m[2];
           if (m[3]) o.rr = +m[3];
         }
-        for (const r of await query('BloodPressure', span)) { const m = r.v.match(/(\d+)\s*\/\s*(\d+)/); if (m) { const o = at(r.ms); o.sys = +m[1]; o.dia = +m[2]; } }
+        // 護理紀錄的血壓是「109/62(78)N--」，括號裡是 MAP
+        for (const r of await query('BloodPressure', span)) { const m = r.v.match(/(\d+)\s*\/\s*(\d+)(?:\s*\(\s*(\d+)\s*\))?/); if (m) { const o = at(r.ms); o.sys = +m[1]; o.dia = +m[2]; if (m[3]) o.map = +m[3]; } }
         for (const r of await query('SpO2', span)) { const m = r.v.match(/(\d+)\s*%(?:\(([^)]*)\))?/); if (m) { const o = at(r.ms); o.spo2 = +m[1]; o.o2 = (m[2] || '').replace(/-%|,?-L|,\s*$/g, ''); } }
         const weights = (await query('PhysicalWeight', Math.max(14, span))).map((r) => ({ ms: r.ms, kg: parseFloat(r.v) })).filter((r) => r.kg > 0);
         return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights };

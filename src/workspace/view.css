@@ -65,7 +65,24 @@ ul { list-style: none; }
 .tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }
 .tl-leg .ib { margin-left: auto; }
-.tl-leg.t { flex-wrap: wrap; align-content: center; row-gap: 1px; }
+.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }
+.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }
+.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+.tl-leg .v small { font-size: 12px; font-weight: 600; }
+/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */
+.tl-leg .v.sv1 { color: #8a6200; }
+.tl-leg .v.sv2 { color: #b34a00; }
+.tl-leg .v.sv3 { color: var(--hi); }
+.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }
+.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }
+.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }
+.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }
+.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }
+.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }
+.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }
+.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 92px; }
+.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }
+.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }
 .tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
 .tl-leg .fev.hi { color: var(--hi); font-weight: 600; }
 .tl-plot { position: relative; min-width: 0; }
@@ -76,22 +93,48 @@ ul { list-style: none; }
 .tl-day { stroke: var(--line); }
 .tl-tick { stroke: var(--line-soft); }
 .tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }
-.tl-band { fill: var(--ok); opacity: .09; }
+.tl-z.z1 { fill: #f2c94c; opacity: .2; }
+.tl-z.z2 { fill: #f2994a; opacity: .22; }
+.tl-z.z3 { fill: #eb5757; opacity: .18; }
+.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }
+.tl-bprib { fill: #6f8f98; opacity: .22; }
+.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }
+.tl-news.n0 { fill: #dfe7e8; }
+.tl-news.n1 { fill: #f7d774; }
+.tl-news.n2 { fill: #f08a3c; }
+.tl-news.n3 { fill: #c4232f; }
+#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }
+#tlSvg text.news.n2 { fill: #3a1600; }
+#tlSvg text.news.n3 { fill: #fff; }
+.tl-o2.o0 { fill: #c9d4d6; }
+.tl-o2.o1 { fill: #cfe6ee; }
+.tl-o2.o2 { fill: #9fd0df; }
+.tl-o2.o3 { fill: #f6b37a; }
+.tl-o2.o4 { fill: #e0606b; }
+.tl-o2.ox { fill: #e3e3e3; }
+.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }
+.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }
+#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }
+#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }
 .tl-gut { fill: var(--head); }
 #tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
 #tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }
 #tlSvg text.lo { fill: var(--lo); font-weight: 650; }
-.tl-line.sys { stroke: var(--ink-2); stroke-width: 1; opacity: .5; }
-.tl-bp.hi { stroke: var(--hi); }
-.tl-bp.lo { stroke: var(--lo); }
-.tl-dot.crit { stroke-width: 2; }
+.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }
 .tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }
 .tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }
 .tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }
 .tl-dot.t { stroke: #7a4a16; }
 .tl-dot.hi { fill: var(--hi); stroke: var(--hi); }
 .tl-dot.lo { fill: var(--lo); stroke: var(--lo); }
-.tl-bp { stroke: var(--ink-2); stroke-width: 2.5; stroke-linecap: round; }
+.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }
+.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }
+.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }
+.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }
+.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }
+#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }
+#tlSvg text.s2 { fill: #a54100; font-weight: 700; }
+#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }
 .tl-in { fill: #7fb9c4; }
 .tl-out { fill: #53666d; }
 #tlSvg text.net { fill: var(--ink); font-weight: 600; }
@@ -287,6 +330,13 @@ tbody tr { border-top: 1px solid var(--line-soft); }
 .tl-leg.pinned .v { color: var(--accent-ink); }
 .tl-leg.pinned .v.hi { color: var(--hi); }
 .tl-leg.pinned .v.lo { color: var(--lo); }
+.tl-leg.pinned .v.sv1 { color: #8a6200; }
+.tl-leg.pinned .v.sv2 { color: #b34a00; }
+.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }
+.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }
+.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }
+.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }
+.tl-leg.pinned .v.nv.n3 { color: #fff; }
 .tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }
 .lab-tools { flex-wrap: wrap; row-gap: 4px; }
 .tl-leg.axis .lim { color: var(--warn); }

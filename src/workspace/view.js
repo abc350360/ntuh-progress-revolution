@@ -196,11 +196,76 @@ const PNW_VIEW = (() => {
     let geo = null;
     let curVs = null;   // 目前「插入 V/S」會給的文字（最後一筆，或在時間軸上選的時間點）
     const tubeLine = (l) => `${l.name.replace(/[（(].*$/, '').trim() || l.name}${fin(l.since) ? ` since ${md(l.since)} (D${dayNo(l.since)})` : ''}`;
+    /* ---------- 生命徵象的嚴重度 ---------- */
+    // 各項分數照 NEWS2 的分段：0 正常，1–3 越高越嚴重。點的顏色、背景色帶、上方的 NEWS2 總分都用這一套，
+    // 所以「點變色、線走進色帶」就代表要注意，不必讀數字
+    const SEV = {
+      temp: (v) => (v <= 35 ? 3 : v <= 36 ? 1 : v <= 38 ? 0 : v <= 39 ? 1 : 2),
+      hr: (v) => (v <= 40 ? 3 : v <= 50 ? 1 : v <= 90 ? 0 : v <= 110 ? 1 : v <= 130 ? 2 : 3),
+      rr: (v) => (v <= 8 ? 3 : v <= 11 ? 1 : v <= 20 ? 0 : v <= 24 ? 2 : 3),
+      sys: (v) => (v <= 90 ? 3 : v <= 100 ? 2 : v <= 110 ? 1 : v < 220 ? 0 : 3),
+      spo2: (v) => (v <= 91 ? 3 : v <= 93 ? 2 : v <= 95 ? 1 : 0),
+    };
+    // 背景色帶 [下界, 上界, 分數]；界線放在兩個整數刻度中間
+    const ZONES = {
+      temp: [[-99, 35.05, 3], [35.05, 36.05, 1], [38.05, 39.05, 1], [39.05, 99, 2]],
+      hr: [[-99, 40.5, 3], [40.5, 50.5, 1], [90.5, 110.5, 1], [110.5, 130.5, 2], [130.5, 999, 3]],
+      rr: [[-99, 8.5, 3], [8.5, 11.5, 1], [20.5, 24.5, 2], [24.5, 99, 3]],
+      sys: [[-99, 90.5, 3], [90.5, 100.5, 2], [100.5, 110.5, 1], [219.5, 999, 3]],
+      spo2: [[-99, 91.5, 3], [91.5, 93.5, 2], [93.5, 95.5, 1]],
+    };
+    // 和 24 小時前比，變化到這個量就標紅
+    const BIG = { temp: 1, hr: 20, rr: 6, sys: 30, spo2: 3 };
+    const mapOf = (v) => (v.map != null ? v.map : v.sys != null && v.dia != null ? Math.round((v.sys + 2 * v.dia) / 3) : null);
+    // 給氧：SpO₂ 紀錄括號裡的「FiO₂%,流量L」（沒填的欄位是 -，抓取時已去掉）。實際紀錄多半只有「28%,5L」「40%」，
+    // 不寫裝置（同樣 5L 可能是 N/C 也可能是 trach collar），所以沒寫裝置時不猜，只比 FiO₂（沒有 FiO₂ 就用流量估，每 L 約 +4%）。
+    // 有寫裝置才比裝置等級（RA < N/C < 面罩 < NRM < HFNC < NIV < 呼吸器）；流量 ≥ 20 L 視為 HFNC
+    const O2DEV = [[/HFNC|high\s*flow|HFO/i, 'HFNC', 4], [/NRM|non-?rebreath/i, 'NRM', 3], [/venturi|V\/?M\b/i, 'Venturi', 2], [/BiPAP|NIV|NIPPV/i, 'NIV', 5], [/CPAP/i, 'CPAP', 5], [/ventilator|\bMV\b|\bvent\b|endo|ETT/i, 'Vent', 6], [/trach|T-?piece/i, 'Trach', 2], [/mask|面罩/i, 'Mask', 2], [/N\/?C\b|nasal|鼻/i, 'N/C', 1]];
+    const o2Of = (s) => {
+      const raw = String(s || '').replace(/^[\s,，]+|[\s,，]+$/g, '');
+      if (!raw || /^(?:RA|room\s*air|-+)$/i.test(raw)) return { on: false, rank: 0, est: 21, txt: 'RA' };
+      const fio2 = +((raw.match(/(\d{2,3})\s*%/) || [])[1] || 0) || null;
+      const flow = +((raw.match(/(\d+(?:\.\d+)?)\s*(?:L|lpm)\b/i) || [])[1] || 0) || null;
+      let [, dev, rank] = O2DEV.find(([re]) => re.test(raw)) || [null, '', null];
+      if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; }
+      if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
+      if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
+      const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
+      return { on: true, rank, est, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
+    };
+    // 兩個設定比輕重：> 0 表示 b 比 a 重（加了支持）
+    const o2Cmp = (a, b) => {
+      if (!a || !b || a.est == null || b.est == null) return 0;
+      if (a.rank != null && b.rank != null) return (b.rank - a.rank) || (b.est - a.est);
+      // 只有一邊寫了 HFNC 以上的裝置：另一邊當作一般給氧，HFNC 那邊比較重
+      if ((a.rank || 0) >= 4 || (b.rank || 0) >= 4) return (b.rank || 0) - (a.rank || 0);
+      return b.est - a.est;
+    };
+    // 顏色：裝置等級與 FiO₂ 取重的那個
+    const o2Lv = (o) => (o.est == null ? 'ox' : !o.on ? 'o0' : 'o' + Math.min(4, Math.max(o.rank || 1, o.est > 60 ? 4 : o.est > 50 ? 3 : o.est > 35 ? 2 : 1)));
+    // NEWS2 總分（不含意識，生命徵象頁沒有 AVPU）：每一筆紀錄的時間點，各項取 8 小時內最近的一筆；至少要有三項才算
+    function newsSeries(all) {
+      const lastV = {}, out = [];
+      for (const v of all) {
+        for (const k of Object.keys(SEV)) if (v[k] != null) lastV[k] = { v: v[k], t: v.t };
+        if (v.spo2 != null) lastV.o2 = { v: o2Of(v.o2).on, t: v.t };
+        let sc = 0, n = 0, max1 = 0;
+        for (const k of Object.keys(SEV)) {
+          const r = lastV[k]; if (!r || v.t - r.t > 8 * H) continue;
+          const p = SEV[k](r.v); sc += p; n++; max1 = Math.max(max1, p);
+        }
+        if (lastV.o2 && v.t - lastV.o2.t <= 8 * H && lastV.o2.v) sc += 2;
+        if (n >= 3) out.push({ t: v.t, sc, max1 });
+      }
+      return out;
+    }
+    // 0 正常、1–4 低、單項 3 分或總分 5–6 中、≥ 7 高（NEWS2 的處置分級）
+    const newsLv = (r) => (r.sc >= 7 ? 3 : r.sc >= 5 || r.max1 >= 3 ? 2 : r.sc >= 1 ? 1 : 0);
     function drawTimeline() {
       const L = lanes();
-      const ROWS = [{ id: 't', h: 52 }, { id: 'hr', h: 44 }, { id: 'bp', h: 44 }, { id: 'sp', h: 30 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
+      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 50 }, { id: 'hr', h: 42 }, { id: 'rr', h: 26 }, { id: 'bp', h: 56 }, { id: 'sp', h: 34 }, { id: 'o2', h: 34 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
       const AXIS_H = 20;
-      const rows = ROWS.filter((r) => !ui.compact || ['t', 'abx', 'cx'].includes(r.id));
+      const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id));
       const W = $('#tlPlot').clientWidth;
       if (!W) return;
       const NOW = now(), LAST = base();
@@ -240,13 +305,21 @@ const PNW_VIEW = (() => {
       }
       rows.forEach((r, i) => { if (i) s += `<line class="tl-sep" x1="0" x2="${W}" y1="${Y[r.id].y}" y2="${Y[r.id].y}"/>`; });
       s += `<line class="tl-day" x1="0" x2="${W}" y1="${bodyH}" y2="${bodyH}"/>`;
-      if (xs > 0 && W - xs > 96) s += `<text class="since" x="${f(xs + 5)}" y="11">上一篇之後</text>`;
+      // 「上一篇之後」寫在體溫列頂端（最上面一列是 NEWS2 色條），畫在資料上面
+      const sinceS = xs > 0 && W - xs > 96 ? `<text class="since lab" x="${f(xs + 5)}" y="${(Y.t ? Y.t.y : 0) + 11}">上一篇之後</text>` : '';
       s += '<g clip-path="url(#tlClip)">';
       const scale = (row, lo, hi, pt = 5, pb = 5) => (v) => row.y + pt + ((hi - Math.min(hi, Math.max(lo, v))) / (hi - lo)) * (row.h - pt - pb);
       const poly = (pts, cls) => (pts.length > 1 ? `<polyline class="tl-line ${cls}" points="${pts.map((p) => `${f(p[0])},${f(p[1])}`).join(' ')}"/>` : '');
-      // 每列用固定的臨床刻度（不隨病人自動縮放，嚴重度才能跨天、跨病人比較），淡色帶是正常範圍，左邊標範圍的界線
-      const band = (yf, lo, hi) => `<rect class="tl-band" x="${GUT}" width="${W - GUT}" y="${f(yf(hi))}" height="${f(yf(lo) - yf(hi))}"/>`;
+      // 每列用固定的臨床刻度（不隨病人自動縮放，嚴重度才能跨天、跨病人比較）。背景色帶是 NEWS2 的分段：
+      // 黃 1 分、橘 2 分、紅 3 分，白底是正常；點的顏色同一套。左邊窄欄標分段的界線
+      const zones = (k, yf) => {
+        let o = '';
+        for (const [a, b, sc] of ZONES[k]) { const ya = yf(b), yb = yf(a); if (yb - ya > 0.5) o += `<rect class="tl-z z${sc}" x="${GUT}" width="${W - GUT}" y="${f(ya)}" height="${f(yb - ya)}"/>`; }
+        return o;
+      };
       const axl = (yf, v) => { axS += `<text class="ax" x="${GUT - 3}" y="${f(yf(v) + 3.5)}" text-anchor="end">${v}</text>`; return ''; };
+      const dots = (pts, k, yv, val = (v) => v[k]) => pts.map((v) => { const sc = SEV[k](val(v)); return `<circle class="tl-dot s${sc}" cx="${f(x(v.t))}" cy="${f(yv(v))}" r="${[1.9, 2.8, 3.3, 4][sc]}"/>`; }).join('');
+      const sevCls = (k, val) => (p) => 's' + SEV[k](val(p));
       // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
       // 範圍左邊外面的點（為了線連續才畫）不標，不然標籤會被夾進範圍內、看起來像是範圍內的值
       // 偏高的標在點上方，偏低的標在點右邊（點已經貼近列底）
@@ -254,53 +327,99 @@ const PNW_VIEW = (() => {
         const placed = []; let out = '';
         pts.filter((p) => p.t >= t0).map((p) => [p, dev(p)]).filter((o) => o[1] > 0).sort((a, b) => b[1] - a[1]).forEach(([p]) => {
           // 左右都不要被切掉；夾完位置再檢查會不會跟已標的重疊
-          const lx = low ? Math.min(W - 40, Math.max(GUT + 2, x(p.t) + 6)) : Math.min(W - 16, Math.max(GUT + 14, x(p.t)));
+          const tw = String(txt(p)).length * 6.2 + 4;
+          const lx = low ? Math.min(W - tw, Math.max(GUT + 2, x(p.t) + 6)) : Math.min(W - tw / 2, Math.max(GUT + tw / 2, x(p.t)));
           if (placed.some((q) => Math.abs(q - lx) < gap)) return; placed.push(lx);
           const yy = Math.max(row.y + 10, Math.min(row.y + row.h - 2, low ? yv(p) + 3.5 : yv(p) - 5));
-          out += `<text class="${cls} lab" x="${f(lx)}" y="${f(yy)}"${low ? '' : ' text-anchor="middle"'}>${txt(p)}</text>`;
+          out += `<text class="${typeof cls === 'function' ? cls(p) : cls} lab" x="${f(lx)}" y="${f(yy)}"${low ? '' : ' text-anchor="middle"'}>${txt(p)}</text>`;
         });
         return out;
       };
+      if (Y.news) {
+        // NEWS2 總分：每一筆紀錄到下一筆之間塗成一段，分數有變才寫數字
+        const r = Y.news, ns = newsSeries(all);
+        let lastEnd = -99, prev = null;
+        ns.forEach((p, i) => {
+          const a = Math.max(p.t, t0), b = Math.min(i + 1 < ns.length ? ns[i + 1].t : NOW, t1);
+          const lv = newsLv(p);
+          if (b > a) {
+            s += `<rect class="tl-news n${lv}" x="${f(x(a))}" y="${r.y + 4}" width="${f(Math.max(1, x(b) - x(a)))}" height="${r.h - 8}"/>`;
+            const tx = x(a) + 3;
+            if (p.sc !== prev && tx > lastEnd && x(b) - x(a) >= 10 && (p.sc > 0 || prev != null)) { s += `<text class="news n${lv}" x="${f(tx)}" y="${r.y + r.h - 6.5}">${p.sc}</text>`; lastEnd = tx + 14; }
+          }
+          prev = p.sc;
+        });
+      }
       if (Y.t) {
         const yt = scale(Y.t, 35, 40.5, 13, 4);
         const pts = vit.filter((v) => v.temp != null);
-        s += band(yt, 36, 38) + `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
-        s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't');
-        pts.forEach((v) => {
-          const c = v.temp >= 39 ? 'hi crit' : v.temp >= 38 ? 'hi' : v.temp < 36 ? 'lo' : '';
-          s += `<circle class="tl-dot t ${c}" cx="${f(x(v.t))}" cy="${f(yt(v.temp))}" r="${v.temp >= 39 ? 3.8 : c ? 3 : 2.2}"/>`;
-        });
-        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), 'hi');
-        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), 'lo', true);
+        s += zones('temp', yt) + `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
+        s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't') + dots(pts, 'temp', (v) => yt(v.temp));
+        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp));
+        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp), true);
       }
       if (Y.hr) {
-        const yh = scale(Y.hr, 40, 160, 9, 3);
+        const yh = scale(Y.hr, 40, 160, 8, 3);
         const pts = vit.filter((v) => v.hr != null);
-        s += band(yh, 60, 100) + axl(yh, 100) + axl(yh, 60);
-        s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '');
-        pts.forEach((v) => {
-          const c = v.hr > 100 ? 'hi' : v.hr < 60 ? 'lo' : '';
-          if (c) s += `<circle class="tl-dot ${c}" cx="${f(x(v.t))}" cy="${f(yh(v.hr))}" r="${v.hr >= 130 || v.hr < 45 ? 3.6 : 2.4}"/>`;
-        });
-        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, 'hi');
-        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 50 - v.hr, (v) => v.hr, 'lo', true);
+        s += zones('hr', yh) + axl(yh, 130) + axl(yh, 90) + axl(yh, 50);
+        s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '') + dots(pts, 'hr', (v) => yh(v.hr));
+        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, sevCls('hr', (v) => v.hr));
+        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 51 - v.hr, (v) => v.hr, sevCls('hr', (v) => v.hr), true);
+      }
+      if (Y.rr) {
+        const yr = scale(Y.rr, 4, 36, 4, 3);
+        const pts = vit.filter((v) => v.rr != null);
+        s += zones('rr', yr) + axl(yr, 24) + axl(yr, 8);
+        s += poly(pts.map((v) => [x(v.t), yr(v.rr)]), '') + dots(pts, 'rr', (v) => yr(v.rr));
+        s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => v.rr - 24, (v) => v.rr, sevCls('rr', (v) => v.rr));
+        s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => 9 - v.rr, (v) => v.rr, sevCls('rr', (v) => v.rr), true);
       }
       if (Y.bp) {
-        const yb = scale(Y.bp, 40, 200, 9, 3);
-        const pts = vit.filter((v) => v.sys != null);
-        s += band(yb, 90, 140) + axl(yb, 140) + axl(yb, 90);
-        pts.forEach((v) => { s += `<line class="tl-bp ${v.sys < 90 ? 'lo' : v.sys >= 180 ? 'hi' : ''}" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
-        s += poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
-        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => v.sys - 160, (v) => v.sys, 'hi');
-        s += peaks(Y.bp, pts, (v) => (yb(v.sys) + yb(v.dia)) / 2, (v) => 90 - v.sys, (v) => `${v.sys}/${v.dia}`, 'lo', true, 44);
+        // 收縮壓到舒張壓塗成一條帶子，上緣（收縮壓）是粗線、MAP 是虛線；MAP < 65 的點另外標紅
+        const yb = scale(Y.bp, 40, 200, 8, 3);
+        const pts = vit.filter((v) => v.sys != null && v.dia != null);
+        s += zones('sys', yb) + axl(yb, 160) + axl(yb, 100) + axl(yb, 65);
+        s += `<line class="tl-thr map" x1="${GUT}" x2="${W}" y1="${f(yb(65))}" y2="${f(yb(65))}"/>`;
+        if (pts.length > 1) s += `<polygon class="tl-bprib" points="${pts.map((v) => `${f(x(v.t))},${f(yb(v.sys))}`).concat(pts.slice().reverse().map((v) => `${f(x(v.t))},${f(yb(v.dia))}`)).join(' ')}"/>`;
+        pts.forEach((v) => { s += `<line class="tl-bp" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
+        s += poly(pts.map((v) => [x(v.t), yb(mapOf(v))]), 'map') + poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
+        s += dots(pts, 'sys', (v) => yb(v.sys));
+        pts.forEach((v) => { const m = mapOf(v); if (m < 65) s += `<circle class="tl-dot s3" cx="${f(x(v.t))}" cy="${f(yb(m))}" r="3.3"/>`; });
+        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => v.sys - 160, (v) => v.sys, (v) => (v.sys >= 180 ? 'hi' : 'val'));
+        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => Math.max(100.5 - v.sys, 65 - mapOf(v)), (v) => `${v.sys}/${v.dia}(${mapOf(v)})`, (v) => 's' + Math.max(SEV.sys(v.sys), mapOf(v) < 65 ? 3 : 0), true, 64);
       }
       if (Y.sp) {
         const ysp = scale(Y.sp, 80, 100, 4, 4);
         const pts = vit.filter((v) => v.spo2 != null);
-        s += band(ysp, 94, 100) + axl(ysp, 94);
-        s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '');
-        pts.forEach((v) => { if (v.spo2 < 94) s += `<circle class="tl-dot lo" cx="${f(x(v.t))}" cy="${f(ysp(v.spo2))}" r="${v.spo2 < 90 ? 3.6 : 2.6}"/>`; });
-        s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 94 - v.spo2, (v) => v.spo2, 'lo', true);
+        s += zones('spo2', ysp) + axl(ysp, 94) + axl(ysp, 88);
+        s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '') + dots(pts, 'spo2', (v) => ysp(v.spo2));
+        s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 93.5 - v.spo2, (v) => v.spo2, sevCls('spo2', (v) => v.spo2), true);
+      }
+      if (Y.o2) {
+        // 給氧：相鄰同設定合併成一段，顏色越深代表 FiO₂ 越高；設定一變就畫直線、寫新設定（往上加是 ▲）
+        const r = Y.o2, hh = 15, yy = r.y + (r.h - hh) / 2;
+        const segs = [];
+        all.filter((v) => v.spo2 != null).forEach((v) => {
+          const o = o2Of(v.o2), last = segs[segs.length - 1];
+          if (last && last.o.txt === o.txt) return;
+          if (last) last.b = v.t;
+          segs.push({ a: v.t, b: NOW, o, prev: last ? last.o : null });
+        });
+        // 標籤從最新的往回排：最新的設定一定寫得出來，較舊的放不下就省略（滑鼠移上去看得到）
+        let leftEdge = W + 1; const labs = [];
+        segs.slice().reverse().forEach((g) => {
+          const a = Math.max(g.a, t0), b = Math.min(g.b, t1);
+          if (b <= a) return;
+          const x0 = x(a), w = Math.max(1.5, x(b) - x0), lv = o2Lv(g.o);
+          s += lv === 'o0' ? `<rect class="tl-o2 o0" x="${f(x0)}" y="${f(r.y + r.h / 2 - 1.5)}" width="${f(w)}" height="3"/>` : `<rect class="tl-o2 ${lv}" x="${f(x0)}" y="${yy}" width="${f(w)}" height="${hh}" rx="2"/>`;
+          const c = o2Cmp(g.prev, g.o), up = c > 0, dn = c < 0;
+          if (g.a >= t0 && g.prev) s += `<line class="tl-o2chg ${up ? 'up' : ''}" x1="${f(x0)}" x2="${f(x0)}" y1="${r.y + 1}" y2="${r.y + r.h - 1}"/>`;
+          const label = (up ? '▲' : dn ? '▼' : '') + g.o.txt;
+          const tw = label.length * 6.4 + 8;
+          const lx = Math.max(GUT + 2, Math.min(W - tw, x0 + 4));
+          if (lx + tw <= leftEdge && (w > tw || (g.a >= t0 && g.prev))) { labs.push(`<text class="o2 ${lv} ${up ? 'up' : ''} lab" x="${f(lx)}" y="${yy + hh - 3}">${esc(label)}</text>`); leftEdge = lx - 2; }
+        });
+        s += labs.join('');
       }
       if (Y.io && M.io) {
         const r = Y.io, baseY = r.y + r.h - 3, maxH = r.h - 17;
@@ -352,7 +471,7 @@ const PNW_VIEW = (() => {
           s += '</g>';
         });
       }
-      s += '</g>' + axS;
+      s += '</g>' + axS + sinceS;
       if (ui.pin != null && ui.pin >= t0 && ui.pin <= t1) s += `<line class="tl-pin" x1="${f(x(ui.pin))}" x2="${f(x(ui.pin))}" y1="0" y2="${bodyH}"/>`;
       s += `<rect class="tl-dayhi" id="tlDayHi" y="0" height="${bodyH}" width="0"/><line class="tl-cross" id="tlCross" y1="0" y2="${bodyH}" x1="-10" x2="-10"/>`;
       const svg = $('#tlSvg');
@@ -367,7 +486,7 @@ const PNW_VIEW = (() => {
       const PIN = ui.pin;
       const pick = (k) => (PIN != null ? nearField(k, PIN) : last(k));
       const lt = pick('temp'), lh = pick('hr'), lb = pick('sys'), ls = pick('spo2'), lr = pick('rr');
-      const tR = rng('temp'), hR = rng('hr'), sR = rng('spo2'), bR = rng('sys');
+      const tR = rng('temp'), hR = rng('hr'), sR = rng('spo2'), bR = rng('sys'), rR = rng('rr');
       const days = (M.io && M.io.days) || [];
       const full = days.filter((d) => !d.partial).pop(), part = days.filter((d) => d.partial).pop();
       const w = M.weights || []; const lw = w[w.length - 1], pw = [...w].reverse().find((r) => lw && dayStart(r.ms) < dayStart(lw.ms));
@@ -391,18 +510,52 @@ const PNW_VIEW = (() => {
       const ago = (t) => { const d = Math.round((dayStart(NOW) - dayStart(t)) / DAY); return d <= 0 ? '今天' : d === 1 ? '昨天' : `${d} 天前`; };
       const fevHtml = fev ? `<span class="fev hi" title="最後一次 ≥ 38 °C：${md(fev.t)} ${hm(fev.t)} ${fev.temp.toFixed(1)} °C">上次發燒 ${md(fev.t)}（${ago(fev.t)}）${fev.temp.toFixed(1)}</span>`
         : t0all != null ? `<span class="fev" title="${md(t0all)} 起的體溫紀錄都低於 38 °C">${Math.max(1, Math.round((NOW - t0all) / DAY))} 天內無發燒（${md(t0all)} 起）</span>` : '';
+      // 和 24 小時前（± 4 小時內最近的一筆）比的變化；變化大到 BIG 的量就標紅（SpO₂ 只有往下掉才算）
+      const near = (k, at, win = 4 * H) => { let b = null; for (const v of all) if (v[k] != null && Math.abs(v.t - at) <= win && (!b || Math.abs(v.t - at) < Math.abs(b.t - at))) b = v; return b; };
+      const fmtV = (k, n) => (k === 'temp' ? n.toFixed(1) : String(n));
+      const dChip = (k, ref) => {
+        if (!ref) return '';
+        const b = near(k, ref.t - DAY);
+        if (!b) return '';
+        const d = k === 'temp' ? Math.round((ref[k] - b[k]) * 10) / 10 : ref[k] - b[k];
+        const tip = `和 24 小時前比（${md(b.t)} ${hm(b.t)}：${fmtV(k, b[k])}）`;
+        if (!d) return `<span class="d" title="${tip}">±0</span>`;
+        const big = Math.abs(d) >= BIG[k] && (k !== 'spo2' || d < 0);
+        return `<span class="d ${big ? 'big' : ''}" title="${tip}">${d > 0 ? '↑' : '↓'}${fmtV(k, Math.abs(d))}</span>`;
+      };
+      const sv = (k, n) => 'sv' + SEV[k](n);
+      // NEWS2：選了時間點就用那時候的分數
+      const ns = newsSeries(all);
+      const nAt = (t) => { let r = null; for (const p of ns) { if (p.t > t) break; r = p; } return r; };
+      const nCur = PIN != null ? nAt(PIN + 60000) : ns[ns.length - 1];
+      const nPrev = nCur ? ns.filter((p) => Math.abs(p.t - (nCur.t - DAY)) <= 4 * H).sort((p, q) => Math.abs(p.t - (nCur.t - DAY)) - Math.abs(q.t - (nCur.t - DAY)))[0] : null;
+      // 給氧：目前（或選的時間點）的設定、從什麼時候開始、前一個不同的設定
+      const spAll = all.filter((v) => v.spo2 != null);
+      const o2Info = (() => {
+        if (!ls) return null;
+        const i = spAll.indexOf(ls); if (i < 0) return null;
+        const cur = o2Of(ls.o2); let j = i;
+        while (j > 0 && o2Of(spAll[j - 1].o2).txt === cur.txt) j--;
+        return { cur, since: spAll[j].t, prev: j > 0 ? o2Of(spAll[j - 1].o2) : null };
+      })();
+      const lbMap = lb ? mapOf(lb) : null;
+      const mR = (() => { const a = inWin.map(mapOf).filter((n) => n != null); return a.length ? Math.min(...a) : null; })();
       const html = {
-        t: `<span class="n">體溫</span>${lt ? `<span class="v ${lt.temp >= 38 ? 'hi' : ''}">${lt.temp.toFixed(1)}</span><span class="s">${PIN != null ? `${md(lt.t)} ${hm(lt.t)}` : tR ? 'Tmax ' + tR[1].toFixed(1) : hm(lt.t)}</span>` : dash}${insBtn(vsText, PIN != null ? `[V/S] ${md(PIN)} ${hm(PIN)} 的數值` : '[V/S] 最後一筆與體重趨勢')}${fevHtml}`,
-        hr: `<span class="n">心跳</span>${lh ? `<span class="v">${lh.hr}</span><span class="s">${hR ? hR[0] + '–' + hR[1] : ''}</span>` : dash}`,
-        bp: `<span class="n">血壓</span>${lb ? `<span class="v ${lb.sys < 90 ? 'lo' : lb.sys >= 180 ? 'hi' : ''}">${lb.sys}/${lb.dia}</span><span class="s">${PIN != null ? `${md(lb.t)} ${hm(lb.t)}` : bR ? 'SBP ' + bR[0] + '–' + bR[1] : hm(lb.t)}</span>` : dash}`,
-        sp: `<span class="n">SpO₂</span>${ls ? `<span class="v ${ls.spo2 < 94 ? 'lo' : ''}">${ls.spo2}%</span><span class="s">${sR ? '最低 ' + sR[0] + '%' : ''}${lr ? ' · RR ' + lr.rr : ''}</span>` : dash}`,
+        news: `<span class="n">NEWS2</span>${nCur ? `<span class="v nv n${newsLv(nCur)}">${nCur.sc}</span><span class="s">${nPrev ? `24h 前 ${nPrev.sc}` : ''}</span>` : dash}`,
+        t: `<span class="n">體溫</span>${lt ? `<span class="v ${sv('temp', lt.temp)}">${lt.temp.toFixed(1)}</span>${dChip('temp', lt)}<span class="s">${PIN != null ? `${md(lt.t)} ${hm(lt.t)}` : tR ? 'Tmax ' + tR[1].toFixed(1) : hm(lt.t)}</span>` : dash}${insBtn(vsText, PIN != null ? `[V/S] ${md(PIN)} ${hm(PIN)} 的數值` : '[V/S] 最後一筆與體重趨勢')}${fevHtml}`,
+        hr: `<span class="n">心跳</span>${lh ? `<span class="v ${sv('hr', lh.hr)}">${lh.hr}</span>${dChip('hr', lh)}<span class="s">${hR ? hR[0] + '–' + hR[1] : ''}</span>` : dash}`,
+        rr: `<span class="n">呼吸</span>${lr ? `<span class="v ${sv('rr', lr.rr)}">${lr.rr}</span>${dChip('rr', lr)}<span class="s">${rR ? rR[0] + '–' + rR[1] : ''}</span>` : dash}`,
+        bp: `<span class="n">血壓</span>${lb ? `<span class="v ${'sv' + Math.max(SEV.sys(lb.sys), lbMap != null && lbMap < 65 ? 3 : 0)}">${lb.sys}/${lb.dia}<small> (${lbMap})</small></span>${dChip('sys', lb)}<span class="sub">${PIN != null ? `${md(lb.t)} ${hm(lb.t)}` : bR ? `SBP ${bR[0]}–${bR[1]}${mR != null ? ` · MAP 最低 ${mR}` : ''}` : hm(lb.t)}</span>` : dash}`,
+        sp: `<span class="n">SpO₂</span>${ls ? `<span class="v ${sv('spo2', ls.spo2)}">${ls.spo2}%</span>${dChip('spo2', ls)}<span class="s">${sR ? '最低 ' + sR[0] + '%' : ''}</span>` : dash}`,
+        o2: `<span class="n">給氧</span>${o2Info ? `<span class="v o2v ${o2Lv(o2Info.cur)}" title="${esc(ls.o2 || '未填 FiO₂ 與流量，視為 room air')}">${esc(o2Info.cur.txt)}</span><span class="sub" title="這個設定從 ${md(o2Info.since)} ${hm(o2Info.since)} 起">${o2Info.prev ? `${o2Cmp(o2Info.prev, o2Info.cur) > 0 ? '↑' : o2Cmp(o2Info.prev, o2Info.cur) < 0 ? '↓' : '→'} 前 ${esc(o2Info.prev.txt)} · ` : ''}${md(o2Info.since)} 起</span>` : dash}`,
         io: `<span class="n">I/O</span>${full ? `<span class="v ${full.net < 0 ? 'lo' : ''}">${signed(full.net)}</span><span class="s">${md(full.ms)}${part ? ' · 今 ' + signed(part.net) + '*' : ''}</span>` : `<span class="s">${M.loading.has('io') ? '載入中' : '無紀錄'}</span>`}`,
         wt: `<span class="n">體重</span>${lw ? `<span class="v">${lw.kg.toFixed(1)}</span><span class="s">kg · ${md(lw.ms)}${pw ? ' · ' + signed(+(lw.kg - pw.kg).toFixed(1)).replace(/(\d+)$/, (lw.kg - pw.kg).toFixed(1).replace('-', '')) : ''}</span>` : dash}`,
         abx: L.length ? L.map((a) => `<div><b>${esc(a.name)}</b><span class="s">${a.end != null ? '已停' : 'D' + dayNo(a.start)}</span></div>`).join('') : `<div><span class="s">${M.loading.has('abx') ? '抗生素載入中' : '無抗生素'}</span></div>`,
         cx: `<span class="n">培養</span><span class="v">${nPend}</span><span class="s">份未發</span>`,
       };
       const rangeLabel = ui.range === 24 ? '近 24 小時' : `近 ${Math.round(ui.range / 24)} 天`;
-      $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : r.id === 't' ? 't' : ''} ${PIN != null && ['t', 'hr', 'bp', 'sp'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px">${html[r.id]}</div>`).join('')
+      const legTitle = { news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '從 SpO₂ 紀錄括號裡的 FiO₂ 與流量判斷；沒填視為 room air。色條越深 FiO₂ 越高' };
+      $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : ['t', 'bp', 'o2'].includes(r.id) ? 'wrap' : ''} ${PIN != null && ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px"${legTitle[r.id] ? ` title="${legTitle[r.id]}"` : ''}>${html[r.id]}</div>`).join('')
         + `<div class="tl-leg axis" style="height:${AXIS_H}px"><span ${M.vitalsNote ? `class="lim" title="多天的生命徵象查詢失敗（${esc(M.vitalsNote)}），目前只有近 2 天左右的數值"` : ''}>${rangeLabel}${M.vitalsNote ? '（生命徵象僅近 2 天）' : ''}</span>${PIN != null ? `<button class="linkbtn" type="button" id="btnUnpin" title="回到顯示最後一筆">已選 ${md(PIN)} ${hm(PIN)} · 取消</button>` : '<span title="點圖上的時間點，圖例和插入的 V/S 會改用那個時間的數值">點圖可選時間點</span>'}</div>`;
       if (ui.dayHi) highlightDay(ui.dayHi);
     }
@@ -730,7 +883,10 @@ const PNW_VIEW = (() => {
       for (const o of items) {
         // 醫囑名稱後面常接「( Frequency:ASORDER細項:解除條件…」，括號裡可能有空白，括號起整段切掉
         const nm = String(o.name || '').replace(/\s*[(（]\s*(?:Frequency|細項|解除條件)[\s\S]*$/, '').replace(/\s+(?:Frequency|細項)\s*[:：][\s\S]*$/, '').replace(/\s*特殊醫囑[\s\S]*$/, '').trim();
-        if (!/隔離/.test(nm)) continue;
+        // 只看括號前的醫囑本名，而且本名要以「隔離」或「隔離-XXX」結尾。
+        // 檢查類醫囑（例如心臟超音波）常在名稱或括號註記裡寫「隔離病人」「隔離床邊」，不是隔離醫囑
+        const head = nm.split(/[(（]/)[0].replace(/[,，、\s]+$/, '');
+        if (!/隔離(?:\s*[-－–][^「『"」』]+)?[」』"]?$/.test(head) || /超音波|檢查|攝影|X光|會診|床邊/.test(head) || /\b(?:CT|MRI)\b/.test(head) || /echo|sono|portable/i.test(head)) continue;
         const cancel = nm.match(/^(?:取消|解除)\s*[「『"]?(.*?隔離[^」』"]*)[」』"]?$/);
         if (cancel) { on.delete(key(cancel[1])); continue; }
         if (/刪除/.test(o.act)) { on.delete(key(nm)); continue; }
@@ -883,8 +1039,9 @@ const PNW_VIEW = (() => {
       const line = (k, v) => (v ? `<div><span class="k">${k}</span>${v}</div>` : '');
       read.innerHTML = `<b>${md(best.t)} ${hm(best.t)}</b><hr>`
         + line('體溫', best.temp != null ? `<span class="${best.temp >= 38 ? 'hot' : ''}">${best.temp.toFixed(1)} °C</span>` : '')
-        + line('心跳', best.hr != null ? best.hr + ' bpm' : '') + line('血壓', best.sys != null ? `${best.sys}/${best.dia} mmHg` : '')
-        + line('呼吸', best.rr != null ? best.rr + ' /min' : '') + line('SpO₂', best.spo2 != null ? `<span class="${best.spo2 < 94 ? 'hot' : ''}">${best.spo2}%</span>${best.o2 ? ' ' + esc(best.o2) : ''}` : '')
+        + line('心跳', best.hr != null ? best.hr + ' bpm' : '') + line('血壓', best.sys != null ? `${best.sys}/${best.dia} (${mapOf(best)}) mmHg` : '')
+        + line('呼吸', best.rr != null ? best.rr + ' /min' : '') + line('SpO₂', best.spo2 != null ? `<span class="${best.spo2 < 94 ? 'hot' : ''}">${best.spo2}%</span> ${esc(o2Of(best.o2).txt)}` : '')
+        + (() => { const n = newsSeries(M.vitals).filter((p) => p.t <= best.t).pop(); return n ? line('NEWS2', `<span class="${newsLv(n) >= 2 ? 'hot' : ''}">${n.sc}</span>`) : ''; })()
         + `<hr><div><span class="k">抗生素</span>${on}</div>`;
       read.hidden = false;
       const rw = read.offsetWidth;

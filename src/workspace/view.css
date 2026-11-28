@@ -51,7 +51,7 @@ ul { list-style: none; }
 .bar-btn[aria-pressed="true"] { background: var(--shell-2); border-color: #5d8d99; }
 
 /* 時間軸 */
-.tl { display: grid; grid-template-columns: 196px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }
+.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }
 .tl-legend { background: var(--head); border-right: 1px solid var(--line); }
 .tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }
 .tl-leg:first-child { border-top: 0; }
@@ -80,7 +80,7 @@ ul { list-style: none; }
 .tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }
 .tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }
 .tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }
-.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 92px; }
+.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
 .tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }
 .tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }
 .tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
@@ -114,6 +114,11 @@ ul { list-style: none; }
 .tl-o2.ox { fill: #e3e3e3; }
 .tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }
 .tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }
+.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }
+.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }
+.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }
+.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }
+#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }
 #tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }
 #tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }
 .tl-gut { fill: var(--head); }

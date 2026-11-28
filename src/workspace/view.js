@@ -217,21 +217,65 @@ const PNW_VIEW = (() => {
     // 和 24 小時前比，變化到這個量就標紅
     const BIG = { temp: 1, hr: 20, rr: 6, sys: 30, spo2: 3 };
     const mapOf = (v) => (v.map != null ? v.map : v.sys != null && v.dia != null ? Math.round((v.sys + 2 * v.dia) / 3) : null);
-    // 給氧：SpO₂ 紀錄括號裡的「FiO₂%,流量L」（沒填的欄位是 -，抓取時已去掉）。實際紀錄多半只有「28%,5L」「40%」，
-    // 不寫裝置（同樣 5L 可能是 N/C 也可能是 trach collar），所以沒寫裝置時不猜，只比 FiO₂（沒有 FiO₂ 就用流量估，每 L 約 +4%）。
-    // 有寫裝置才比裝置等級（RA < N/C < 面罩 < NRM < HFNC < NIV < 呼吸器）；流量 ≥ 20 L 視為 HFNC
-    const O2DEV = [[/HFNC|high\s*flow|HFO/i, 'HFNC', 4], [/NRM|non-?rebreath/i, 'NRM', 3], [/venturi|V\/?M\b/i, 'Venturi', 2], [/BiPAP|NIV|NIPPV/i, 'NIV', 5], [/CPAP/i, 'CPAP', 5], [/ventilator|\bMV\b|\bvent\b|endo|ETT/i, 'Vent', 6], [/trach|T-?piece/i, 'Trach', 2], [/mask|面罩/i, 'Mask', 2], [/N\/?C\b|nasal|鼻/i, 'N/C', 1]];
-    const o2Of = (s) => {
-      const raw = String(s || '').replace(/^[\s,，]+|[\s,，]+$/g, '');
-      if (!raw || /^(?:RA|room\s*air|-+)$/i.test(raw)) return { on: false, rank: 0, est: 21, txt: 'RA' };
+    // 給氧，三個來源：
+    // 1. SpO₂ 紀錄括號裡的「FiO₂%,流量L」（沒填的欄位是 -，抓取時已去掉）
+    // 2. 同一筆紀錄的「供氧設備」（Cannula、Mask、HFNC…，抓取時從單筆明細查回來，放在 v.o2dev）
+    // 3. 醫囑清單裡的給氧醫囑（On O2 nasal cannula、HFNC 40%, 40L、BiPAP 的 IPAP/EPAP、呼吸器的 IP/PEEP）
+    // 紀錄沒勾設備時，用當時有效的給氧醫囑補裝置（只在紀錄有填數字時），都沒有就不猜裝置、只比 FiO₂。
+    // 輕重先比裝置等級（RA < N/C < 面罩/collar < NRM < HFNC < BiPAP < 呼吸器），同等級再比 FiO₂（沒有就用流量估，每 L 約 +4%）
+    const O2DEV = [[/HFNC|high\s*flow|HFO/i, 'HFNC', 4], [/NRM|non-?rebreath/i, 'NRM', 3], [/venturi|V\/?M\b/i, 'Venturi', 2], [/Bi-?PAP|NIV|NIPPV/i, 'BiPAP', 5], [/CPAP/i, 'CPAP', 5], [/ventilator|呼吸器|\bMV\b|\bvent\b|endo|ETT/i, 'Vent', 6], [/collar/i, 'Collar', 2], [/trach|T-?piece/i, 'Trach', 2], [/VCR/, 'VCR', 2], [/mask|面罩/i, 'Mask', 2], [/N\/?C\b|cannula|nasal|鼻/i, 'N/C', 1]];
+    const devOf = (s) => O2DEV.find(([re]) => re.test(s)) || null;
+    // 給氧醫囑：只看「特殊醫囑」與括號前的本名（心臟超音波這類檢查醫囑的括號裡也會寫「mask > 5 L/min」）
+    let o2OrdCache = null;
+    function o2Orders() {
+      const src = M.orders && M.orders.items;
+      if (o2OrdCache && o2OrdCache.src === src) return o2OrdCache.list;
+      const list = [], open = new Map();
+      for (const o of (src || []).slice().sort((a, b) => a.ms - b.ms)) {
+        const head = String(o.name || '').replace(/\s*特殊醫囑[\s\S]*$/, '').split(/[(（]/)[0].trim();
+        if (!/^(?:On\b|Humidified|O2\b|Oxygen)/i.test(head) || /SpO2|monitor/i.test(head)) continue;
+        const d = devOf(head); if (!d) continue;
+        const nm = o.name;
+        const num = (re) => +((nm.match(re) || [])[1] || 0) || null;
+        const fio2 = num(/(?:選項|FiO2)\s*[:：]?\s*[^%)]*?(\d{2,3})\s*%/i), flow = num(/(\d+(?:\.\d+)?)\s*L(?:\s*\/\s*min)?\b/i);
+        const ipap = num(/IPAP\s*[:：=]?\s*(\d+)/i), epap = num(/EPAP\s*[:：=]?\s*(\d+)/i), ip = num(/\bIP\s*[:：=]?\s*(\d+)/), peep = num(/PEEP\s*[:：=]?\s*(\d+)/i);
+        const prn = /Frequency\s*:\s*PRN/i.test(nm);
+        const txt = [d[1], fio2 && fio2 + '%', flow && flow + 'L', ipap && `IPAP ${ipap}`, epap && `EPAP ${epap}`, ip && `IP ${ip}`, peep && `PEEP ${peep}`].filter(Boolean).join(' ');
+        const key = d[1] + '|' + txt;
+        if (/刪除/.test(o.act)) {
+          // 刪掉的那筆：同設定的先關，沒有就關同裝置最早開的那筆
+          const k = open.has(key) ? key : [...open.keys()].find((x) => x.startsWith(d[1] + '|'));
+          if (k) { open.get(k).b = o.ms; open.delete(k); }
+          continue;
+        }
+        if (open.has(key)) continue;   // ReNew、修改但設定沒變
+        const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
+        list.push(r); open.set(key, r);
+      }
+      o2OrdCache = { src, list };
+      return list;
+    }
+    const o2OrdAt = (t) => o2Orders().filter((r) => r.a <= t && (r.b == null || r.b > t));
+    // 同時有好幾筆給氧醫囑時，代表的那筆：常規的優先於 PRN，再取裝置等級高的
+    const o2OrdMain = (t) => o2OrdAt(t).sort((p, q) => (p.prn - q.prn) || (q.rank - p.rank))[0] || null;
+    const o2Of = (v) => {
+      const raw = String((v && v.o2) || '').replace(/^[\s,，]+|[\s,，]+$/g, '');
+      const recDev = v && v.o2dev ? devOf(v.o2dev) || [null, v.o2dev, 2] : null;
+      if (!recDev && (!raw || /^(?:RA|room\s*air|-+)$/i.test(raw))) return { on: false, rank: 0, est: 21, txt: 'RA' };
       const fio2 = +((raw.match(/(\d{2,3})\s*%/) || [])[1] || 0) || null;
       const flow = +((raw.match(/(\d+(?:\.\d+)?)\s*(?:L|lpm)\b/i) || [])[1] || 0) || null;
-      let [, dev, rank] = O2DEV.find(([re]) => re.test(raw)) || [null, '', null];
-      if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; }
+      let dev = '', rank = null, from = '';
+      if (recDev) { dev = recDev[1]; rank = recDev[2]; from = '紀錄'; }
+      else {
+        const t = devOf(raw);
+        if (t) { dev = t[1]; rank = t[2]; from = '紀錄'; }
+        else if (v && v.t != null && (fio2 || flow)) { const o = o2OrdMain(v.t); if (o && !o.prn) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
+      }
+      if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; from = '流量'; }
       if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
       if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
       const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
-      return { on: true, rank, est, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
+      return { on: true, rank, est, from, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
     };
     // 兩個設定比輕重：> 0 表示 b 比 a 重（加了支持）
     const o2Cmp = (a, b) => {
@@ -248,7 +292,7 @@ const PNW_VIEW = (() => {
       const lastV = {}, out = [];
       for (const v of all) {
         for (const k of Object.keys(SEV)) if (v[k] != null) lastV[k] = { v: v[k], t: v.t };
-        if (v.spo2 != null) lastV.o2 = { v: o2Of(v.o2).on, t: v.t };
+        if (v.spo2 != null) lastV.o2 = { v: o2Of(v).on, t: v.t };
         let sc = 0, n = 0, max1 = 0;
         for (const k of Object.keys(SEV)) {
           const r = lastV[k]; if (!r || v.t - r.t > 8 * H) continue;
@@ -263,7 +307,7 @@ const PNW_VIEW = (() => {
     const newsLv = (r) => (r.sc >= 7 ? 3 : r.sc >= 5 || r.max1 >= 3 ? 2 : r.sc >= 1 ? 1 : 0);
     function drawTimeline() {
       const L = lanes();
-      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 50 }, { id: 'hr', h: 42 }, { id: 'rr', h: 26 }, { id: 'bp', h: 56 }, { id: 'sp', h: 34 }, { id: 'o2', h: 34 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
+      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 50 }, { id: 'hr', h: 42 }, { id: 'rr', h: 26 }, { id: 'bp', h: 56 }, { id: 'sp', h: 34 }, { id: 'o2', h: 44 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
       const AXIS_H = 20;
       const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id));
       const W = $('#tlPlot').clientWidth;
@@ -396,11 +440,12 @@ const PNW_VIEW = (() => {
         s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 93.5 - v.spo2, (v) => v.spo2, sevCls('spo2', (v) => v.spo2), true);
       }
       if (Y.o2) {
-        // 給氧：相鄰同設定合併成一段，顏色越深代表 FiO₂ 越高；設定一變就畫直線、寫新設定（往上加是 ▲）
-        const r = Y.o2, hh = 15, yy = r.y + (r.h - hh) / 2;
+        // 上半：護理紀錄的實際給氧（相鄰同設定合併成一段，顏色越深代表支持越重；設定一變就畫直線、寫新設定，加支持是 ▲）
+        // 下半：當時有效的給氧醫囑（細線＋文字；只有 PRN 醫囑時是虛線）
+        const r = Y.o2, hh = 15, yy = r.y + 3, oy = r.y + 24;
         const segs = [];
         all.filter((v) => v.spo2 != null).forEach((v) => {
-          const o = o2Of(v.o2), last = segs[segs.length - 1];
+          const o = o2Of(v), last = segs[segs.length - 1];
           if (last && last.o.txt === o.txt) return;
           if (last) last.b = v.t;
           segs.push({ a: v.t, b: NOW, o, prev: last ? last.o : null });
@@ -411,15 +456,37 @@ const PNW_VIEW = (() => {
           const a = Math.max(g.a, t0), b = Math.min(g.b, t1);
           if (b <= a) return;
           const x0 = x(a), w = Math.max(1.5, x(b) - x0), lv = o2Lv(g.o);
-          s += lv === 'o0' ? `<rect class="tl-o2 o0" x="${f(x0)}" y="${f(r.y + r.h / 2 - 1.5)}" width="${f(w)}" height="3"/>` : `<rect class="tl-o2 ${lv}" x="${f(x0)}" y="${yy}" width="${f(w)}" height="${hh}" rx="2"/>`;
+          s += lv === 'o0' ? `<rect class="tl-o2 o0" x="${f(x0)}" y="${f(yy + hh / 2 - 1.5)}" width="${f(w)}" height="3"/>` : `<rect class="tl-o2 ${lv}" x="${f(x0)}" y="${yy}" width="${f(w)}" height="${hh}" rx="2"/>`;
           const c = o2Cmp(g.prev, g.o), up = c > 0, dn = c < 0;
-          if (g.a >= t0 && g.prev) s += `<line class="tl-o2chg ${up ? 'up' : ''}" x1="${f(x0)}" x2="${f(x0)}" y1="${r.y + 1}" y2="${r.y + r.h - 1}"/>`;
+          if (g.a >= t0 && g.prev) s += `<line class="tl-o2chg ${up ? 'up' : ''}" x1="${f(x0)}" x2="${f(x0)}" y1="${yy - 2}" y2="${yy + hh + 2}"/>`;
           const label = (up ? '▲' : dn ? '▼' : '') + g.o.txt;
           const tw = label.length * 6.4 + 8;
           const lx = Math.max(GUT + 2, Math.min(W - tw, x0 + 4));
           if (lx + tw <= leftEdge && (w > tw || (g.a >= t0 && g.prev))) { labs.push(`<text class="o2 ${lv} ${up ? 'up' : ''} lab" x="${f(lx)}" y="${yy + hh - 3}">${esc(label)}</text>`); leftEdge = lx - 2; }
         });
         s += labs.join('');
+        // 醫囑：在每個醫囑開始／結束的時間點切段，每段取代表的那筆
+        const ords = o2Orders();
+        const cuts = [...new Set([t0, NOW, ...ords.flatMap((o) => [o.a, o.b]).filter((t) => t != null && t > t0 && t < NOW)])].sort((p, q) => p - q);
+        const osegs = [];
+        for (let i = 0; i + 1 < cuts.length; i++) {
+          const m = o2OrdMain((cuts[i] + cuts[i + 1]) / 2), last = osegs[osegs.length - 1];
+          const txt = m ? m.txt : '';
+          if (last && last.txt === txt) { last.b = cuts[i + 1]; continue; }
+          osegs.push({ a: cuts[i], b: cuts[i + 1], m, txt });
+        }
+        let oEdge = W + 1; const olabs = [];
+        osegs.slice().reverse().forEach((g) => {
+          if (!g.m) return;
+          const x0 = x(g.a), w = Math.max(1.5, x(g.b) - x0), lv = 'o' + Math.min(4, Math.max(1, g.m.rank));
+          s += `<line class="tl-o2ord ${lv} ${g.m.prn ? 'prn' : ''}" x1="${f(x0)}" x2="${f(x0 + w)}" y1="${oy}" y2="${oy}"/>`;
+          if (g.a > t0) s += `<line class="tl-o2chg ord" x1="${f(x0)}" x2="${f(x0)}" y1="${oy - 3}" y2="${oy + 3}"/>`;
+          const label = '醫囑 ' + g.txt;
+          const tw = label.length * 5.9 + 8;
+          const lx = Math.max(GUT + 2, Math.min(W - tw, x0 + 3));
+          if (lx + tw <= oEdge && (w > tw * 0.6 || g.a > t0)) { olabs.push(`<text class="o2ord lab" x="${f(lx)}" y="${r.y + r.h - 4}">${esc(label)}</text>`); oEdge = lx - 3; }
+        });
+        s += olabs.join('');
       }
       if (Y.io && M.io) {
         const r = Y.io, baseY = r.y + r.h - 3, maxH = r.h - 17;
@@ -438,7 +505,8 @@ const PNW_VIEW = (() => {
         const r = Y.wt; let lastX = -99;
         (M.weights || []).filter((w) => w.ms >= t0 && w.ms <= t1).forEach((w) => {
           s += `<circle class="tl-dot" cx="${f(x(w.ms))}" cy="${r.y + r.h / 2}" r="2.4"/>`;
-          if (x(w.ms) - lastX > 40) { s += `<text class="val" x="${f(x(w.ms) + 6)}" y="${r.y + r.h / 2 + 4}">${w.kg.toFixed(1)}</text>`; lastX = x(w.ms); }
+          // 太靠右邊就寫在點的左邊，免得被切掉
+          if (x(w.ms) - lastX > 40) { const end = x(w.ms) + 36 > W; s += `<text class="val" x="${f(end ? x(w.ms) - 6 : x(w.ms) + 6)}" y="${r.y + r.h / 2 + 4}"${end ? ' text-anchor="end"' : ''}>${w.kg.toFixed(1)}</text>`; lastX = x(w.ms); }
         });
       }
       if (Y.abx) {
@@ -456,19 +524,37 @@ const PNW_VIEW = (() => {
         const groups = new Map();
         cultureList().filter((c) => c.t >= t0 && c.t <= t1).forEach((c) => { const key = Math.round(c.t / (3 * H)); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(c); });
         const rank = { grown: 0, pending: 1, ng: 2 };
-        let lastEnd = -99;
-        [...groups.values()].sort((a, b) => a[0].t - b[0].t).forEach((list) => {
+        const yy = Y.cx.y + 6;
+        const gs = [...groups.values()].sort((a, b) => a[0].t - b[0].t).map((list) => {
           list.sort((a, b) => rank[a.status] - rank[b.status]);
-          const cx = x(list[0].t), yy = Y.cx.y + 6;
           const kinds = new Map();
           list.forEach((c) => { const k = c.status + '|' + c.short; kinds.set(k, (kinds.get(k) || 0) + 1); });
           const parts = [...kinds].map(([k, n]) => { const [st, sh] = k.split('|'); return { st, text: sh + (n > 1 ? '×' + n : '') }; });
-          const plain = parts.map((p) => p.text).join(' · ');
-          const wText = plain.length * 6.2 + 12;
-          const show = cx > lastEnd;
+          return { list, cx: x(list[0].t), parts };
+        });
+        // 文字只放在自己的三角形和下一個三角形之間（放不下就少寫幾種、再不行就不寫，滑鼠移上去或點了看得到）；
+        // 最右邊那個右邊放不下時改寫在三角形左邊
+        const tw = (ps) => ps.map((p) => p.text).join(' · ').length * 6.2 + 4;
+        let prevEnd = GUT;
+        gs.forEach((g, i) => {
+          const { list, cx } = g;
           s += `<g class="tl-cx ${list[0].status}" data-cx="${list[0].id}" tabindex="0" role="button" aria-label="跳到 ${md(list[0].t)} 的培養"><path d="M${f(cx - 5)},${yy} L${f(cx + 5)},${yy} L${f(cx)},${yy + 10} Z"/>`;
-          if (show) { s += `<text x="${f(cx + 9)}" y="${yy + 10}">${parts.map((p) => `<tspan class="${p.st}">${esc(p.text)}</tspan>`).join('<tspan> · </tspan>')}</text>`; lastEnd = cx + wText; }
-          s += '</g>';
+          const room = (i + 1 < gs.length ? gs[i + 1].cx - 8 : W - 2) - (cx + 9);
+          let ps = g.parts.slice();
+          while (ps.length > 1 && tw(ps) > room) ps.pop();
+          let tx = null, anchor = 'start';
+          if (tw(ps) <= room) tx = cx + 9;
+          else if (i + 1 === gs.length) {
+            ps = g.parts.slice();
+            while (ps.length > 1 && tw(ps) > cx - 9 - prevEnd) ps.pop();
+            if (tw(ps) <= cx - 9 - prevEnd) { tx = cx - 9; anchor = 'end'; }
+          }
+          if (tx != null) {
+            const more = ps.length < g.parts.length ? `<tspan> +${g.parts.length - ps.length}</tspan>` : '';
+            s += `<text x="${f(tx)}" y="${yy + 10}" text-anchor="${anchor}">${ps.map((p) => `<tspan class="${p.st}">${esc(p.text)}</tspan>`).join('<tspan> · </tspan>')}${more}</text>`;
+            prevEnd = anchor === 'end' ? cx + 6 : tx + tw(ps) + (more ? 20 : 0);
+          } else prevEnd = cx + 6;
+          s += `<title>${esc(g.parts.map((p) => p.text).join('、'))}（${md(list[0].t)}）</title></g>`;
         });
       }
       s += '</g>' + axS + sinceS;
@@ -534,9 +620,9 @@ const PNW_VIEW = (() => {
       const o2Info = (() => {
         if (!ls) return null;
         const i = spAll.indexOf(ls); if (i < 0) return null;
-        const cur = o2Of(ls.o2); let j = i;
-        while (j > 0 && o2Of(spAll[j - 1].o2).txt === cur.txt) j--;
-        return { cur, since: spAll[j].t, prev: j > 0 ? o2Of(spAll[j - 1].o2) : null };
+        const cur = o2Of(ls); let j = i;
+        while (j > 0 && o2Of(spAll[j - 1]).txt === cur.txt) j--;
+        return { cur, since: spAll[j].t, prev: j > 0 ? o2Of(spAll[j - 1]) : null };
       })();
       const lbMap = lb ? mapOf(lb) : null;
       const mR = (() => { const a = inWin.map(mapOf).filter((n) => n != null); return a.length ? Math.min(...a) : null; })();
@@ -547,14 +633,14 @@ const PNW_VIEW = (() => {
         rr: `<span class="n">呼吸</span>${lr ? `<span class="v ${sv('rr', lr.rr)}">${lr.rr}</span>${dChip('rr', lr)}<span class="s">${rR ? rR[0] + '–' + rR[1] : ''}</span>` : dash}`,
         bp: `<span class="n">血壓</span>${lb ? `<span class="v ${'sv' + Math.max(SEV.sys(lb.sys), lbMap != null && lbMap < 65 ? 3 : 0)}">${lb.sys}/${lb.dia}<small> (${lbMap})</small></span>${dChip('sys', lb)}<span class="sub">${PIN != null ? `${md(lb.t)} ${hm(lb.t)}` : bR ? `SBP ${bR[0]}–${bR[1]}${mR != null ? ` · MAP 最低 ${mR}` : ''}` : hm(lb.t)}</span>` : dash}`,
         sp: `<span class="n">SpO₂</span>${ls ? `<span class="v ${sv('spo2', ls.spo2)}">${ls.spo2}%</span>${dChip('spo2', ls)}<span class="s">${sR ? '最低 ' + sR[0] + '%' : ''}</span>` : dash}`,
-        o2: `<span class="n">給氧</span>${o2Info ? `<span class="v o2v ${o2Lv(o2Info.cur)}" title="${esc(ls.o2 || '未填 FiO₂ 與流量，視為 room air')}">${esc(o2Info.cur.txt)}</span><span class="sub" title="這個設定從 ${md(o2Info.since)} ${hm(o2Info.since)} 起">${o2Info.prev ? `${o2Cmp(o2Info.prev, o2Info.cur) > 0 ? '↑' : o2Cmp(o2Info.prev, o2Info.cur) < 0 ? '↓' : '→'} 前 ${esc(o2Info.prev.txt)} · ` : ''}${md(o2Info.since)} 起</span>` : dash}`,
+        o2: `<span class="n">給氧</span>${o2Info ? `<span class="v o2v ${o2Lv(o2Info.cur)}" title="${esc([ls.o2dev ? '紀錄的供氧設備：' + ls.o2dev : o2Info.cur.from === '醫囑' ? '紀錄沒勾供氧設備，裝置取自當時的給氧醫囑' : '', '紀錄：' + (ls.o2 || '未填 FiO₂ 與流量，視為 room air'), o2OrdAt(ls.t).length ? '給氧醫囑：' + o2OrdAt(ls.t).map((r) => r.txt).join('、') : '當時沒有給氧醫囑'].filter(Boolean).join('\n'))}">${esc(o2Info.cur.txt)}</span><span class="sub" title="這個設定從 ${md(o2Info.since)} ${hm(o2Info.since)} 起">${o2Info.prev ? `${o2Cmp(o2Info.prev, o2Info.cur) > 0 ? '↑' : o2Cmp(o2Info.prev, o2Info.cur) < 0 ? '↓' : '→'} 前 ${esc(o2Info.prev.txt)} · ` : ''}${md(o2Info.since)} 起</span>` : dash}`,
         io: `<span class="n">I/O</span>${full ? `<span class="v ${full.net < 0 ? 'lo' : ''}">${signed(full.net)}</span><span class="s">${md(full.ms)}${part ? ' · 今 ' + signed(part.net) + '*' : ''}</span>` : `<span class="s">${M.loading.has('io') ? '載入中' : '無紀錄'}</span>`}`,
         wt: `<span class="n">體重</span>${lw ? `<span class="v">${lw.kg.toFixed(1)}</span><span class="s">kg · ${md(lw.ms)}${pw ? ' · ' + signed(+(lw.kg - pw.kg).toFixed(1)).replace(/(\d+)$/, (lw.kg - pw.kg).toFixed(1).replace('-', '')) : ''}</span>` : dash}`,
         abx: L.length ? L.map((a) => `<div><b>${esc(a.name)}</b><span class="s">${a.end != null ? '已停' : 'D' + dayNo(a.start)}</span></div>`).join('') : `<div><span class="s">${M.loading.has('abx') ? '抗生素載入中' : '無抗生素'}</span></div>`,
         cx: `<span class="n">培養</span><span class="v">${nPend}</span><span class="s">份未發</span>`,
       };
       const rangeLabel = ui.range === 24 ? '近 24 小時' : `近 ${Math.round(ui.range / 24)} 天`;
-      const legTitle = { news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '從 SpO₂ 紀錄括號裡的 FiO₂ 與流量判斷；沒填視為 room air。色條越深 FiO₂ 越高' };
+      const legTitle = { news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '上面色條：護理紀錄的實際給氧（SpO₂ 紀錄的供氧設備、FiO₂、流量；沒勾設備時用當時的給氧醫囑補），沒填視為 room air，越深支持越重。下面細線：當時有效的給氧醫囑（虛線是只有 PRN）' };
       $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : ['t', 'bp', 'o2'].includes(r.id) ? 'wrap' : ''} ${PIN != null && ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px"${legTitle[r.id] ? ` title="${legTitle[r.id]}"` : ''}>${html[r.id]}</div>`).join('')
         + `<div class="tl-leg axis" style="height:${AXIS_H}px"><span ${M.vitalsNote ? `class="lim" title="多天的生命徵象查詢失敗（${esc(M.vitalsNote)}），目前只有近 2 天左右的數值"` : ''}>${rangeLabel}${M.vitalsNote ? '（生命徵象僅近 2 天）' : ''}</span>${PIN != null ? `<button class="linkbtn" type="button" id="btnUnpin" title="回到顯示最後一筆">已選 ${md(PIN)} ${hm(PIN)} · 取消</button>` : '<span title="點圖上的時間點，圖例和插入的 V/S 會改用那個時間的數值">點圖可選時間點</span>'}</div>`;
       if (ui.dayHi) highlightDay(ui.dayHi);
@@ -1040,7 +1126,8 @@ const PNW_VIEW = (() => {
       read.innerHTML = `<b>${md(best.t)} ${hm(best.t)}</b><hr>`
         + line('體溫', best.temp != null ? `<span class="${best.temp >= 38 ? 'hot' : ''}">${best.temp.toFixed(1)} °C</span>` : '')
         + line('心跳', best.hr != null ? best.hr + ' bpm' : '') + line('血壓', best.sys != null ? `${best.sys}/${best.dia} (${mapOf(best)}) mmHg` : '')
-        + line('呼吸', best.rr != null ? best.rr + ' /min' : '') + line('SpO₂', best.spo2 != null ? `<span class="${best.spo2 < 94 ? 'hot' : ''}">${best.spo2}%</span> ${esc(o2Of(best.o2).txt)}` : '')
+        + line('呼吸', best.rr != null ? best.rr + ' /min' : '') + line('SpO₂', best.spo2 != null ? `<span class="${best.spo2 < 94 ? 'hot' : ''}">${best.spo2}%</span> ${esc(o2Of(best).txt)}` : '')
+        + (() => { const os = o2OrdAt(best.t); return os.length ? line('O₂ 醫囑', os.map((r) => esc(r.txt)).join('、')) : ''; })()
         + (() => { const n = newsSeries(M.vitals).filter((p) => p.t <= best.t).pop(); return n ? line('NEWS2', `<span class="${newsLv(n) >= 2 ? 'hot' : ''}">${n.sc}</span>`) : ''; })()
         + `<hr><div><span class="k">抗生素</span>${on}</div>`;
       read.hidden = false;

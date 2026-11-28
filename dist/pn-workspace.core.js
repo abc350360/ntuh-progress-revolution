@@ -3207,14 +3207,24 @@ const PNW_HIS = (() => {
         if (!new RegExp(`FieldGroup=['"]${group}['"]`).test(xml)) throw new Error('生命徵象資料格式不符');
         const recs = [];
         for (const m of xml.matchAll(/<TableRecordContent\b[^>]*>([\s\S]*?)<\/TableRecordContent>/g)) {
-          const tag = (k) => { const x = m[1].match(new RegExp('<' + k + '>([\\s\\S]*?)</' + k + '>')); return x ? x[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim() : ''; };
+          const tag = (k) => { const x = m[1].match(new RegExp('<' + k + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + k + '>')); return x ? x[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim() : ''; };
           const ms = tsOf(tag('attTime')), st = tag('attStatus');
-          if (Number.isFinite(ms) && !/^D/i.test(st)) recs.push({ ms, v: tag('attValue'), st });
+          if (Number.isFinite(ms) && !/^D/i.test(st)) recs.push({ ms, v: tag('attValue'), st, id: tag('attId') });
         }
         // 同一時間有多個版本時只留狀態 N（正常）的那筆
         const by = new Map();
         for (const r of recs) { const o = by.get(r.ms); if (!o || (o.st !== 'N' && r.st === 'N')) by.set(r.ms, r); }
         return [...by.values()].sort((x, y) => x.ms - y.ms);
+      };
+      const O2_EQUIP = { 1: 'N/C', 2: 'Mask', 3: 'NRM', 4: 'VCR', 5: 'HFNC', 6: 'Collar', 7: 'BiPAP' };
+      const o2Device = async (id) => {
+        // attId：VitalSign_SpO2_{區段起}_{區段迄}_{紀錄時間}_{序號}
+        const [kind, group, a, b, cur, serial] = id.split('_');
+        const qs = `check=${encodeURIComponent(new Date().toString())}&SerialNo=${encodeURIComponent(serial)}&RecordAreaID=${encodeURIComponent(`${kind}_${group}_${a}_${b}`)}&Kind=${kind}&Group=${group}`
+          + `&StartDateTime=${encodeURIComponent(a)}&EndDateTime=${encodeURIComponent(b)}&CurrentDateTime=${encodeURIComponent(cur)}&Type=getdata`;
+        const xml = await (await fetch(`${base}Nursing/VitalSign_getPopupWindowData.aspx?${qs}`, opt)).text();
+        const m = xml.match(/OxygenSupplyEquipment_(\d+)['"]\s+ElementValue\s*=\s*['"]true['"]/);
+        return m ? O2_EQUIP[m[1]] || '' : '';
       };
       await (await fetch(tprUrl, opt)).arrayBuffer();
       await (await fetch(`${base}Nursing/VitalSign_arrangeFieldGroupHandler.aspx?aa=${encodeURIComponent(new Date().toString())}`, opt)).text();
@@ -3230,7 +3240,31 @@ const PNW_HIS = (() => {
         }
         // 護理紀錄的血壓是「109/62(78)N--」，括號裡是 MAP
         for (const r of await query('BloodPressure', span)) { const m = r.v.match(/(\d+)\s*\/\s*(\d+)(?:\s*\(\s*(\d+)\s*\))?/); if (m) { const o = at(r.ms); o.sys = +m[1]; o.dia = +m[2]; if (m[3]) o.map = +m[3]; } }
-        for (const r of await query('SpO2', span)) { const m = r.v.match(/(\d+)\s*%(?:\(([^)]*)\))?/); if (m) { const o = at(r.ms); o.spo2 = +m[1]; o.o2 = (m[2] || '').replace(/-%|,?-L|,\s*$/g, ''); } }
+        const sp = [];
+        for (const r of await query('SpO2', span)) { const m = r.v.match(/(\d+)\s*%(?:\(([^)]*)\))?/); if (m) { const o = at(r.ms); o.spo2 = +m[1]; o.o2 = (m[2] || '').replace(/-%|,?-L|,\s*$/g, ''); sp.push({ o, id: r.id }); } }
+        // 「供氧設備」（Cannula、Mask、HFNC…）只在單筆明細裡：跟原生頁點開一筆紀錄一樣用 Type=getdata 查（只讀）。
+        // 一筆一個請求太多，所以只查「數字跟前一筆不一樣」的那筆（還有最後一筆），同樣數字的後續紀錄沿用同一個設備
+        // （數字沒變、只換設備的情況就看不出來）。最多 60 筆、4 個一起查；查不到就只用數字
+        const norm = (s) => String(s || '').replace(/(\d)\.0(?=\D|$)/g, '$1');
+        const runs = [];
+        sp.forEach((x, i) => {
+          if (!x.o.o2) return;
+          const prev = sp[i - 1];
+          if (!prev || norm(prev.o.o2) !== norm(x.o.o2) || !runs.length) runs.push([x]); else runs[runs.length - 1].push(x);
+        });
+        const need = runs.map((r) => r[0]).filter((x) => x.id.split('_').length === 6);
+        const lastRec = sp.filter((x) => x.o.o2).pop();
+        if (lastRec && !need.includes(lastRec) && lastRec.id.split('_').length === 6) need.push(lastRec);
+        const ask = need.slice(-60);
+        let k = 0;
+        const worker = async () => { while (k < ask.length) { const x = ask[k++]; try { const d = await o2Device(x.id); if (d) x.dev = d; } catch (e) { /* 只用數字 */ } } };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        // 一段的第一筆沒勾設備（常見）就再查那段的最後一筆
+        const more = runs.filter((r) => r.length > 1 && !r[0].dev && !r[r.length - 1].dev && r[r.length - 1].id.split('_').length === 6).map((r) => r[r.length - 1]).slice(-30);
+        ask.splice(0, ask.length, ...more); k = 0;
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        // 段內沿用：前面沒查到的，用這段裡第一個查到的設備
+        for (const r of runs) { let d = (r.find((x) => x.dev) || {}).dev || ''; for (const x of r) { if (x.dev) d = x.dev; if (d) x.o.o2dev = d; } }
         const weights = (await query('PhysicalWeight', Math.max(14, span))).map((r) => ({ ms: r.ms, kg: parseFloat(r.v) })).filter((r) => r.kg > 0);
         return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights };
       };

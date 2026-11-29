@@ -4525,7 +4525,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
   const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
-  let listMode = 'auto';
+  let listMode = 'show';                          // 左邊 note 清單預設一直顯示，要收起由使用者按「清單」
   let hidden = pref('hidden', '0') === '1';
 
   /* ---------- 版面 ---------- */
@@ -4535,7 +4535,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     document.documentElement.style.setProperty('--pnw-w', hidden ? '0px' : w + 'px');
     root.getElementById('dock').classList.toggle('narrow', w < 1080);
     document.documentElement.classList.toggle('pnw-on', !hidden);
-    const noList = listMode === 'hide' || (listMode === 'auto' && fields().length > 0);
+    const noList = listMode === 'hide';
     document.documentElement.classList.toggle('pnw-nolist', noList);
     view.setListPressed(!noList);
     view.setHidden(hidden);
@@ -4982,7 +4982,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     },
   });
 
-  // UpdatePanel 會把文字框整個換掉：出現時收起 note 清單讓出寬度，並把編輯區捲到最上面
+  // UpdatePanel 會把文字框整個換掉：出現時把編輯區捲到最上面
   let hadEditor = false, moTimer = 0;
   const onDom = () => {
     const all = fields();
@@ -5006,7 +5006,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.1' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.2' };
 })();
 
 })();

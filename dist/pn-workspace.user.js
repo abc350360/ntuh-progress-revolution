@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.7.2
+// @version      0.7.3
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @grant        none
@@ -278,7 +278,9 @@ const PNLab = (() => {
         const key = 'img|' + o.startDay + '|' + norm(o.name); if (seen.has(key)) continue; seen.add(key);
         const done = (pacsAll || []).some((p) => sameExam(norm(p.title), norm(o.name)) && p.day >= o.startDay - 1 && p.day <= o.startDay + 3);
         if (!done) imgPend.push({ day: o.startDay, md: o.startMd, title: o.name.replace(/\[[^\]]*\]/g, '').replace(/特殊醫囑.*$/, '').replace(/\s*\(Indication.*$/i, '').replace(/\(入院檢查\)/g, '').trim() });
-      } else if (/檢驗/.test(o.type) && /culture|ID\+DS|培養|Gram|AFS|Acid fast|Fungus|Influenza|SARS-CoV|Multiplex|PCR Test Panel/i.test(o.name)) {
+      // 抗藥性菌篩檢（「Screening for Vancomycin-resistant entercocci」）也是病原檢驗；要排在藥物濃度之前，
+      // 不然名稱裡的 Vancomycin 會被當成 #. Drug 的 pending（2026-11-30 實測）
+      } else if (/檢驗/.test(o.type) && /culture|ID\+DS|培養|Gram|AFS|Acid fast|Fungus|Influenza|SARS-CoV|Multiplex|PCR Test Panel|Screening for|resistant/i.test(o.name)) {
         if (/新增/.test(o.act) && (movedTo.get(norm(o.name)) || 0) > o.startDay) continue;
         const type = cultureType(o.name);
         const key = 'cul|' + o.startDay + '|' + type; if (seen.has(key)) continue; seen.add(key);
@@ -5015,7 +5017,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.2' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.3' };
 })();
 
 })();

@@ -269,7 +269,9 @@ const PNLab = (() => {
         const key = 'img|' + o.startDay + '|' + norm(o.name); if (seen.has(key)) continue; seen.add(key);
         const done = (pacsAll || []).some((p) => sameExam(norm(p.title), norm(o.name)) && p.day >= o.startDay - 1 && p.day <= o.startDay + 3);
         if (!done) imgPend.push({ day: o.startDay, md: o.startMd, title: o.name.replace(/\[[^\]]*\]/g, '').replace(/特殊醫囑.*$/, '').replace(/\s*\(Indication.*$/i, '').replace(/\(入院檢查\)/g, '').trim() });
-      } else if (/檢驗/.test(o.type) && /culture|ID\+DS|培養|Gram|AFS|Acid fast|Fungus|Influenza|SARS-CoV|Multiplex|PCR Test Panel/i.test(o.name)) {
+      // 抗藥性菌篩檢（「Screening for Vancomycin-resistant entercocci」）也是病原檢驗；要排在藥物濃度之前，
+      // 不然名稱裡的 Vancomycin 會被當成 #. Drug 的 pending（2026-11-30 實測）
+      } else if (/檢驗/.test(o.type) && /culture|ID\+DS|培養|Gram|AFS|Acid fast|Fungus|Influenza|SARS-CoV|Multiplex|PCR Test Panel|Screening for|resistant/i.test(o.name)) {
         if (/新增/.test(o.act) && (movedTo.get(norm(o.name)) || 0) > o.startDay) continue;
         const type = cultureType(o.name);
         const key = 'cul|' + o.startDay + '|' + type; if (seen.has(key)) continue; seen.add(key);

@@ -214,3 +214,17 @@ test('當天血液已有結果：對照不到的抽血醫囑最多寫 pending，
   const r = PNLab.process(text, '', [order('Some rare assay (Specimen:BLO)', 1118)], [], 1122, { unconfirmed: [] });
   assert.match(r.lab, /11\/18\s+pending \(Some rare assay\)/);
 });
+
+test('抗藥性菌篩檢醫囑歸 Pathogen，不因名稱有 Vancomycin 變成 #. Drug pending', () => {
+  const text = '#. Hemogram\n       WBC\n11/14  9.1\n#. Culture:\n[11/14] Swab: VRE (-)';
+  const screen = order('Screening for Vancomycin-resistant entercocci(入院檢查) (Specimen:ANSSITE:)', 1114);
+  const r = PNLab.process(text, '', [screen], [], 1115);
+  assert.doesNotMatch(r.lab, /Drug|pending/);
+  assert.deepEqual(r.pathogen.map((e) => e.res), ['VRE (-)']);
+  const mrsa = PNLab.process('#. Hemogram\n       WBC\n11/17  9.1', '', [order('Screening for methicillin-resistant staphylococcus aureus (Specimen:NASSITE:)', 1117)], [], 1117);
+  assert.doesNotMatch(mrsa.lab, /pending/);
+  assert.equal(mrsa.pathogen.length, 1);
+  assert.equal(mrsa.pathogen[0].res, 'pending');
+  const trough = PNLab.process(text, '', [order('Vancomycin trough (Specimen:BLO)', 1114)], [], 1115);
+  assert.match(trough.lab, /#\. Drug\n11\/14\s+pending \(Vancomycin\)/);
+});

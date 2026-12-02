@@ -218,7 +218,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const now = new Date();
     const pacsAll = (M.pacs || []).map((p) => { const d = new Date(p.ms); return { day: (d.getMonth() + 1) * 100 + d.getDate(), title: p.title }; });
     // 工作畫面「項目」裡隱藏的檢驗不帶；表頭勾了哪幾天就只帶那幾天（沒改過勾選時＝上一篇 [Lab] 之後的全部）
-    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList() });
+    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList(), pacsDone: pacsDone() });
     // res.lab 只有檢驗表格；影像與培養另外由 datedMergeInto() 寫進 [Image]、[Pathogen] 段
     if (!res.lab) return { done: [], why: '[Lab] 已經是最新的，沒有可以補的結果' };
     const sections = res.lab.split(/\n(?=#\. )/).map((blk) => { const ls = blk.split('\n'); return { title: ls[0].replace(/^#\.\s*/, '').replace(/:\s*$/, ''), lines: ls.slice(1) }; });
@@ -333,7 +333,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   const sinceMs = () => HIS.dayStart(fin(M.base) ? M.base : (+new Date()) - DAY);
   // 未發報告頁有載入才拿來判斷「還沒收檢體」（not collected）；沒載入就照舊寫 pending
   const unconfirmedList = () => (M.loading.has('pending') || M.err.pending ? null : (M.pending || []).map((p) => ({ t: p.t, spec: p.spec })));
-  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()), { unconfirmed: unconfirmedList() });
+  // PACS 影像清單（實際做了的檢查）；沒載入或失敗就不給，影像 pending 照舊只看醫囑
+  const pacsDone = () => (M.loading.has('pacsList') || M.err.pacsList || !M.pacsList ? null : M.pacsList.map((x) => ({ day: numOf(x.ms), title: x.name })));
+  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()), { unconfirmed: unconfirmedList(), pacsDone: pacsDone() });
   /** 上一篇之後已出報告的影像，加上近 10 天有醫囑但還沒報告的 */
   function imageEntries() {
     const out = (M.pacs || []).filter((p) => p.ms >= sinceMs()).map((p) => ({ md: mdOf(p.ms), title: p.title, text: (p.imp || '').slice(0, 600) || '(no report text)', pending: false, fresh: true }));
@@ -422,7 +424,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   function fillAll() {
     const all = fields().filter((t) => !t.readOnly && !t.disabled);
     if (!all.length) { view.say('還沒有開啟可以編輯的 note：先在左邊清單選一篇，或按 HIS 的新增按鈕', 'warn'); return; }
-    if (['tpr', 'labs', 'tubes'].some((k) => M.loading.has(k))) { view.say('資料還在載入，等狀態列顯示「資料已更新」再按一次', 'warn'); return; }
+    if (['tpr', 'labs', 'tubes', 'abx'].some((k) => M.loading.has(k))) { view.say('資料還在載入，等狀態列顯示「資料已更新」再按一次', 'warn'); return; }
     const by = (re) => all.find((t) => re.test(t.id));
     const free = all.find((t) => t.id === ED);
     const nm = (t) => fieldName(t) || 'note';
@@ -473,6 +475,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       else { const v = target.value; typeInto(target, v.length, v.length, (v && !v.endsWith('\n') ? '\n' : '') + '[Lab]\n' + lab.text + '\n'); done.push(`${nm(target)}（新增 [Lab] ${lab.days}）`); }
     }
 
+    // 3b. [Abx]：有這一段才更新（已經寫的行換成最新的劑量與天數，手寫說明保留）
+    const abxTa = all.find((t) => linesOf(t).some((l) => ABX_HEAD.test(l)));
+    if (abxTa) { const r = abxMergeInto(abxTa); if (r.why) skip.push('Abx：' + r.why); else done.push(`${free ? '' : nm(abxTa) + ' 的 '}[Abx]（${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}）`); }
+
     // 4. 影像、5. 病原：跟 Lab 同一個欄位，各自一段。[Image] 接在 [Lab] 後面；[Pathogen] 接在 [Abx] 後面，沒有 [Abx] 就接在 [Lab] 後面
     if (target) {
       const pre = free ? '' : nm(target) + ' 的 ';
@@ -483,6 +489,49 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     }
 
     view.say((done.length ? '已帶入：' + done.join('；') : '沒有可以帶入的內容') + (skip.length ? '｜沒動：' + skip.join('；') : '') + (done.length ? '（Ctrl+Z 可復原；還沒存檔）' : ''), done.length ? 'done' : 'warn');
+  }
+
+  /* ---------- [Abx]：已經寫的那一行更新劑量與天數（保留「| Emp. for PnA」這類手寫的說明），沒寫的補上 ---------- */
+  const ABX_HEAD = /^\s*\[(?:Abx|Antibiotics?|抗生素)\]/i;
+  function abxMergeInto(ta) {
+    const list = view.abxItems().list;
+    if (!list.length) return { why: M.loading.has('abx') ? '抗生素還在載入' : '這次住院沒有抗生素紀錄' };
+    const lines = linesOf(ta);
+    let b = block(lines, ABX_HEAD);
+    if (!b) return { why: 'note 裡沒有 [Abx] 段' };
+    const key = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const baseMs = fin(M.base) ? M.base : (+new Date()) - DAY;
+    let updated = 0, added = 0;
+    const used = new Set();
+    for (const a of list) {
+      const names = [a.name, a.generic.split(/\s+/)[0]].map(key).filter((k) => k.length >= 4);
+      let hit = -1;
+      for (let i = b.from; i < b.to; i++) {
+        if (used.has(i)) continue;
+        const body = key(lines[i].replace(/^\s*[-.•*#]+\s*/, '').split(/\s/)[0]);
+        if (body && names.some((n) => body.startsWith(n) || n.startsWith(body) && body.length >= 4)) { hit = i; break; }
+      }
+      if (hit >= 0) {
+        used.add(hit);
+        const l = lines[hit], lead = (l.match(/^\s*(?:[-.•*]\s*)?/) || [''])[0], bar = l.indexOf('|');
+        const next = lead + a.text + (bar >= 0 ? ' ' + l.slice(bar).trimEnd() : '');
+        if (next !== l) { lines[hit] = next; updated++; }
+      } else if (a.live || (a.end != null && a.end >= HIS.dayStart(baseMs))) {
+        // 還在用的，或上一篇之後才停的：接在段尾
+        lines.splice(b.to, 0, a.text); used.add(b.to); b = { ...b, to: b.to + 1 }; added++;
+      }
+    }
+    if (!updated && !added) return { why: '[Abx] 已經是最新的' };
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { updated, added };
+  }
+  function abxMerge() {
+    const ta = (shown(picked) && ABX_HEAD.test(picked.value.split('\n').find((l) => ABX_HEAD.test(l)) || '') ? picked : null) || fields().find((t) => linesOf(t).some((l) => ABX_HEAD.test(l)) && !t.readOnly && !t.disabled);
+    if (!ta) { view.say('note 裡沒有 [Abx] 段', 'warn'); return; }
+    const r = abxMergeInto(ta);
+    view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
   /* ---------- 帶入列：游標停在哪一段，就把那一段用得到的資料放在工作畫面最上面 ---------- */
@@ -517,7 +566,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     if (!kind && !sec) kind = /txbObject$|PhysicalExamAndAssessment$/.test(ta.id) ? 'vs' : /BSIBundle$/.test(ta.id) ? 'tube' : '';
     const vs = view.vsText(), tubes = view.tubesText();
     switch (kind) {
-      case 'abx': { const a = view.abxItems(); return a.items.length ? { title: '[Abx]', items: [{ label: '整個住院期間', text: a.all, main: true }, ...a.items] } : { title: '[Abx]', hint: M.loading.has('abx') ? '抗生素載入中…' : '這次住院沒有抗生素紀錄' }; }
+      case 'abx': { const a = view.abxItems(); return a.items.length ? { title: '[Abx]', items: [{ label: '更新 [Abx]', act: abxMerge, main: true, tip: '已經寫的那一行換成最新的劑量與天數，「| Emp. for PnA」這類說明保留；還在用但沒寫的補上' }, { label: '整個住院期間', text: a.all }, ...a.items] } : { title: '[Abx]', hint: M.loading.has('abx') ? '抗生素載入中…' : '這次住院沒有抗生素紀錄' }; }
       case 'lab': return { title: '[Lab]', items: [{ label: '補進 [Lab]（照日期排）', act: labMerge, main: true, tip: '把 [Lab] 最後日期之後的新結果（或在 Lab 表頭勾的抽血日）照日期插進表格' }, { label: '新抽血日的表格', text: () => view.labNewText().text }], hint: '要補較早的日子：在右邊 Lab 表頭「帶入」勾那一天' };
       case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.title}: ${e.text}`, text: `<${e.md}> ${e.title}: ${e.text}` }))] }; }
       case 'image': { const es = imageEntries(); const all = (M.pacs || []).slice(0, 8).map((p) => ({ label: `${mdOf(p.ms)} ${p.title}`, text: `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 600)}` })); return { title: '[Image]', items: [{ label: '補進 [Image]', act: () => mergeSection(IMAGE, imageEntries, '報告'), main: true }, ...all], hint: es.length ? '' : '上一篇之後沒有新的影像' }; }
@@ -690,7 +739,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
 
   /* ---------- 抓資料 ---------- */
-  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'tubes', 'meds'];
+  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'pacsList', 'tubes', 'meds'];
   function pickBase(notes) {
     if (!notes.length) return NaN;
     const today = HIS.dayStart((+new Date()));
@@ -745,6 +794,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     nursing: () => part('nursing', S.nursing, (v) => { M.nursing = v; }),
     handoff: () => part('handoff', S.handoff, (v) => { M.handoff = v; }),
     pacs: () => part('pacs', S.pacs, (v) => { M.pacs = v; }),
+    pacsList: () => part('pacsList', () => S.pacsList(30), (v) => { M.pacsList = v; }),
     tubes: () => part('tubes', S.tubes, (v) => { M.tubes = v; }),
     meds: () => part('meds', () => S.mar(fin(M.base) ? M.base : (+new Date()) - DAY), (v) => { M.meds = v; }),
   };
@@ -814,5 +864,5 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), version: '0.8.0' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
 })();

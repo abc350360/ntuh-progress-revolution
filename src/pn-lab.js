@@ -117,7 +117,46 @@ const PNLab = (() => {
   const STAIN_COL = /^(?:AF Stain|Acid fast stain|Gram'?s? stain|KOH|India ink)/i;
   // HIS 來源也出現 calcoacceticus（多一個 c）；連字號／空白、單號附加的 #1 同樣不改變分類。
   const panelCol = (c) => PANEL_COL.test(String(c).trim()) || /^Acinetobacter(?:\s+(?:(?:calcoaceticus|calcoacceticus)[-–\s]+)?baumannii)?(?:\s+complex)?(?:\s*#\d+)?$/i.test(String(c).trim());
-  const isPathogenCol = (c) => panelCol(c) || STAIN_COL.test(String(c).trim());
+  // 不是培養、但屬於 [Pathogen] 的單項病原檢驗（使用者 2026-12-03：TB PCR、Chlamydiae Antigen 這類被漏掉）。
+  // 清單取自使用者個人套餐（ntuh-orders）裡放在「培養／其他 Pathogen」段的檢驗。醫囑名稱與 Lab 表格欄位都用這張表對到同一個名稱，
+  // pending 才能被之後出來的結果換掉。HBsAg、Anti-HCV 這類肝炎篩檢不在這裡，留在 Lab 的 Serology。
+  const PATHO_TESTS = [
+    [/\bTB\b.*PCR|MTB.*PCR|M\.?\s*tuberculosis.*(?:PCR|DNA)|Mycobacterium tuberculosis complex/i, 'TB PCR'],
+    [/QuantiFERON|\bIGRA\b|T-?SPOT/i, 'IGRA'],
+    [/Chlamyd\w*\s+(?:pneumoniae\s+)?IgM/i, 'Chlamydia pneumoniae IgM'], [/Chlamyd\w*\s+(?:pneumoniae\s+)?IgG/i, 'Chlamydia pneumoniae IgG'],
+    [/Chlamyd\w*.*(?:\bAg\b|Antigen)/i, 'Chlamydia Ag'],
+    [/Mycoplasma.*IgM/i, 'Mycoplasma IgM'], [/Mycoplasma.*IgG/i, 'Mycoplasma IgG'], [/Mycoplasma.*(?:PCR|DNA)/i, 'Mycoplasma PCR'],
+    [/Legionella/i, 'Legionella urine Ag'], [/Pneumococ\w*.*(?:\bAg\b|antigen|screen)|Urinary pneumococcal/i, 'Pneumococcal urine Ag'],
+    [/Aspergillus.*IgG/i, 'Aspergillus IgG'], [/Aspergillus|Galactomannan/i, 'Aspergillus Ag'],
+    [/beta-?\s*D-?\s*glucan|\b1,?3-?β|β-?D-?glucan/i, 'β-D-glucan'],
+    [/Cryptococ/i, 'Cryptococcal Ag'], [/India\s*ink/i, 'India ink'],
+    [/(?:CMV|Cytomegalo\w*).*(?:Viral\s*Load|DNA|PCR)/i, 'CMV viral load'], [/(?:CMV|Cytomegalo\w*).*IgM/i, 'CMV IgM'], [/(?:CMV|Cytomegalo\w*).*IgG/i, 'CMV IgG'], [/(?:CMV|Cytomegalo\w*).*(?:pp65|antigen)/i, 'CMV Ag'],
+    [/(?:EBV|Epstein).*(?:Viral\s*Load|DNA|PCR)/i, 'EBV viral load'],
+    [/HIV.*(?:Viral\s*Load|RNA)/i, 'HIV viral load'], [/HIV/i, 'HIV Ag/Ab'],
+    [/HBV.*(?:Viral\s*Load|DNA)/i, 'HBV DNA'], [/HCV.*(?:Viral\s*Load|RNA)/i, 'HCV RNA'],
+    [/Pneumocystis|\bPJP\b/i, 'PJP PCR'],
+    [/difficile|C\.\s*diff/i, 'C. difficile'], [/Rotavirus/i, 'Rotavirus Ag'], [/Norovirus/i, 'Norovirus'],
+    [/Respiratory syncytial|\bRSV\b/i, 'RSV'], [/Parainfluenza\w*\s*(?:Ag)?[-\s]*(\d)/i, 'Parainfluenza $1'],
+    [/Varicella|\bVZV\b/i, 'VZV'], [/Herpes simplex|\bHSV\b/i, 'HSV'], [/Toxoplasma/i, 'Toxoplasma'],
+    [/Dengue|\bNS1\b/i, 'Dengue'], [/Malaria/i, 'Malaria'], [/Leptospira/i, 'Leptospira'], [/Scrub typhus|Tsutsugamushi/i, 'Scrub typhus'], [/Rickettsia|Q fever/i, 'Rickettsia'],
+    [/Virus isolation/i, 'Virus isolation'],
+  ];
+  // EBV 的抗體（VCA、EA、EBNA）各自一項，名稱照原本的寫
+  const pathoKey = (name) => {
+    const s = String(name || '');
+    if (/Occult|Multistix|Sediment|Urinalysis|PFA|glucometer/i.test(s)) return '';
+    for (const [re, k] of PATHO_TESTS) { const m = s.match(re); if (m) return k.replace('$1', m[1] || ''); }
+    if (/\bEBV\b|EBNA|Epstein/i.test(s)) return s.replace(/\(.*$/, '').replace(/\s*#\d+\s*$/, '').trim();
+    return '';
+  };
+  const SPEC_NAME = { SPU: 'sputum', SP1: 'sputum', BAL: 'BAL', BRO: 'bronchial wash', BRW: 'bronchial wash', BBR: 'bronchial brush', PLE: 'pleural', ASC: 'ascites', CSF: 'CSF', URI: 'urine', UR1: 'urine', STO: 'stool', NPS: 'NP swab', NAS: 'nasal swab', THR: 'throat swab' };
+  const pathoLabel = (name) => {
+    const k = pathoKey(name); if (!k) return '';
+    const code = (String(name).match(/Specimen:\s*([A-Z]{2}[A-Z0-9])/) || [])[1] || (String(name).match(/\b(SPUTUM|URINE|STOOL|CSF|PLEURAL|BAL)\b/i) || [])[1];
+    const sp = code ? (SPEC_NAME[code.toUpperCase()] || code.toLowerCase()) : '';
+    return sp && !new RegExp(sp, 'i').test(k) && !/urine/i.test(k) ? `${k} (${sp})` : k;
+  };
+  const isPathogenCol = (c) => panelCol(c) || STAIN_COL.test(String(c).trim()) || !!pathoKey(c);
   const NEG = /^(?:neg|negative|not detected|undetected|-)$/i;
   // 痰的檢體代碼是 SPU／SP1，後面常直接接「SITE:」，所以 pus 要用整個字比對，不然「SPUSITE」會被當成傷口
   const cultureType = (s) => (/multiplex|pcr test panel|pneumonia pcr/i.test(s) ? (/pneumonia/i.test(s) ? 'Pneumonia PCR' : 'Multiplex PCR')
@@ -155,9 +194,10 @@ const PNLab = (() => {
     for (const g of groups) {
       if (g.culture) continue;
       const dCols = g.cols.filter((c) => drugOf(c)), pCols = g.cols.filter(panelCol), sCols = g.cols.filter((c) => STAIN_COL.test(c.trim()));
+      const tCols = g.cols.filter((c) => !drugOf(c) && !panelCol(c) && !STAIN_COL.test(c.trim()) && pathoKey(c));
       // 只搬血液生化的 Others；體液 AMY 仍留在原本檢體那組。
       const aCols = g.name === 'Others' ? g.cols.filter(pancreasOf) : [];
-      if (!dCols.length && !pCols.length && !sCols.length && !aCols.length) continue;
+      if (!dCols.length && !pCols.length && !sCols.length && !aCols.length && !tCols.length) continue;
       const has = (r, c) => r.vals[c] && r.vals[c] !== EMPTY;
       for (const c of dCols) if (!drug.cols.includes(c)) drug.cols.push(c);
       for (const c of aCols) if (!pancreas.cols.includes(pancreasOf(c))) pancreas.cols.push(pancreasOf(c));
@@ -177,9 +217,10 @@ const PNLab = (() => {
           colEntries.push({ day, md, label: pv.some((c) => PANEL_BACT.test(c)) ? 'Pneumonia PCR' : 'Multiplex PCR', res: hit.join('; ') || '-' });
         }
         for (const c of sCols) if (has(r, c)) colEntries.push({ day, md, label: /AF|acid/i.test(c) ? 'AFS' : c.replace(/\s*#\d+\s*$/, '').trim(), res: r.vals[c].trim() });
-        for (const c of [...dCols, ...pCols, ...sCols, ...aCols]) delete r.vals[c];
+        for (const c of tCols) if (has(r, c)) colEntries.push({ day, md, label: pathoKey(c), key: pathoKey(c), res: r.vals[c].trim() });
+        for (const c of [...dCols, ...pCols, ...sCols, ...aCols, ...tCols]) delete r.vals[c];
       }
-      g.cols = g.cols.filter((c) => !dCols.includes(c) && !pCols.includes(c) && !sCols.includes(c) && !aCols.includes(c));
+      g.cols = g.cols.filter((c) => !dCols.includes(c) && !pCols.includes(c) && !sCols.includes(c) && !aCols.includes(c) && !tCols.includes(c));
     }
     if (drug.cols.length) { const at = groups.findIndex((g) => g.name === 'Others' || g.culture); groups.splice(at < 0 ? groups.length : at, 0, drug); }
     if (pancreas.cols.length) {
@@ -235,6 +276,12 @@ const PNLab = (() => {
     // 同一項檢查：名稱相同，或其中一邊是另一邊的開頭（醫囑名稱比報告標題多了附註時）
     const sameExam = (a, b) => a === b || (a.length >= 6 && b.length >= 6 && (a.startsWith(b) || b.startsWith(a)));
     const delKeys = new Set((orderRows || []).filter((o) => /刪除/.test(o.act)).map((o) => o.startDay + '|' + norm(o.name)));
+    // 影像醫囑被停用、取消（不只刪除）也不算 pending
+    const imgOff = new Set((orderRows || []).filter((o) => /影醫/.test(o.type) && /刪除|停用|取消|作廢|\bDC\b/i.test(o.act)).map((o) => norm(o.name)));
+    // 同一個部位的同一種檢查改開（CT With Contrast → CT With/Without Contrast）：只留最後開的那筆（使用者 2026-12-03）
+    const imgFamily = (s) => norm(s).replace(/\(.*$/, '').replace(/with\/?without|without|with|contrast|-/g, '');
+    // opts.pacsDone：PACS 影像清單（實際做了的檢查，報告還沒發的也在）[{ day: MMDD, title }]。沒給就只看醫囑
+    const pacsDone = opts && Array.isArray(opts.pacsDone) ? opts.pacsDone.filter((x) => x && x.day > 0 && x.title) : null;
     // 培養醫囑被「修改」到比較晚的日期時（例如隔天才留到痰），原本那天不算 pending
     const movedTo = new Map();
     for (const o of orderRows || []) if (/修改/.test(o.act) && o.startDay) { const k = norm(o.name); movedTo.set(k, Math.max(movedTo.get(k) || 0, o.startDay)); }
@@ -263,10 +310,16 @@ const PNLab = (() => {
       if (/刪除/.test(o.act) || !o.startDay || o.startDay > todayNum || delKeys.has(o.startDay + '|' + norm(o.name))) continue;
       const ord = (n) => Math.floor(n / 100) * 31 + n % 100; if (ord(o.startDay) < ord(todayNum) - 10) continue;
       if (/影醫/.test(o.type)) {
-        if (!/新增/.test(o.act)) continue;
+        if (!/新增/.test(o.act) || imgOff.has(norm(o.name))) continue;
         const key = 'img|' + o.startDay + '|' + norm(o.name); if (seen.has(key)) continue; seen.add(key);
-        const done = (pacsAll || []).some((p) => sameExam(norm(p.title), norm(o.name)) && p.day >= o.startDay - 1 && p.day <= o.startDay + 3);
-        if (!done) imgPend.push({ day: o.startDay, md: o.startMd, title: o.name.replace(/\[[^\]]*\]/g, '').replace(/特殊醫囑.*$/, '').replace(/\s*\(Indication.*$/i, '').replace(/\(入院檢查\)/g, '').trim() });
+        // 日期：起日、開立日、之後「修改」改到的日子，取最晚的（11/30 開的單，12/01 改開或改期就寫 12/01）
+        let day = o.startDay;
+        for (const d of [o.orderDay, ...(orderRows || []).filter((x) => /修改/.test(x.act) && norm(x.name) === norm(o.name)).map((x) => x.startDay)]) if (d && ordN(d) > ordN(day) && ordN(d) - ordN(o.startDay) <= 7) day = d;
+        const done = (pacsAll || []).some((p) => sameExam(norm(p.title), norm(o.name)) && p.day >= o.startDay - 1 && p.day <= day + 3);
+        if (done) continue;
+        // PACS 清單上已經做了同部位同種的檢查：以 PACS 那筆為準（下面另外列），醫囑不再重複寫（使用者 2026-12-03）
+        if (pacsDone && pacsDone.some((x) => imgFamily(x.title) === imgFamily(o.name) && ordN(x.day) >= ordN(o.startDay) - 1 && ordN(x.day) <= ordN(day) + 7)) continue;
+        imgPend.push({ day, md: day === o.startDay ? o.startMd : `${Math.floor(day / 100)}/${day % 100}`, fam: imgFamily(o.name), sd: o.startDay, at: Number.isFinite(o.at) ? o.at : 0, idx: imgPend.length, title: o.name.replace(/\[[^\]]*\]/g, '').replace(/特殊醫囑.*$/, '').replace(/\s*\(Indication.*$/i, '').replace(/\(入院檢查\)/g, '').trim() });
       // 抗藥性菌篩檢（「Screening for Vancomycin-resistant entercocci」）也是病原檢驗；要排在藥物濃度之前，
       // 不然名稱裡的 Vancomycin 會被當成 #. Drug 的 pending（2026-11-30 實測）
       } else if (/檢驗/.test(o.type) && /culture|ID\+DS|培養|Gram|AFS|Acid fast|Fungus|Influenza|SARS-CoV|Multiplex|PCR Test Panel|Screening for|resistant/i.test(o.name)) {
@@ -274,6 +327,13 @@ const PNLab = (() => {
         const type = cultureType(o.name);
         const key = 'cul|' + o.startDay + '|' + type; if (seen.has(key)) continue; seen.add(key);
         if (!culEntries.some((e) => e.day === o.startDay && e.type === type)) culPend.push({ day: o.startDay, md: o.startMd, label: type, res: notCollected(o) ? 'not collected' : 'pending' });
+      } else if (/檢驗/.test(o.type) && pathoKey(o.name)) {
+        if (movedLater(o)) continue;
+        const k = pathoKey(o.name), key = 'pat|' + o.startDay + '|' + k; if (seen.has(key)) continue; seen.add(key);
+        // 結果（Lab 表格的欄位，或培養段的一行）在開單前一天到之後 7 天內出來就不算 pending
+        const d0 = ordD(o.startDay);
+        const done = culEntries.some((e) => (e.key === k || pathoKey(e.label) === k) && ordD(e.day) >= d0 - 1 && ordD(e.day) <= d0 + 7);
+        if (!done) culPend.push({ day: o.startDay, md: o.startMd, label: pathoLabel(o.name), res: notCollected(o) ? 'not collected' : 'pending' });
       } else if (/檢驗/.test(o.type) && !/ABO|Rh blood|Antibody|Blood Type|備血|cross|\bE[CK]G\b|Specimen:\s*ECG/i.test(o.name) && (o.startDay > cutoff || o.startDay === todayNum)) {
         // 心電圖在醫囑清單裡的類別也是「檢驗」，但它不是 Lab，上面那行已排除
         if (movedLater(o)) continue;
@@ -340,7 +400,19 @@ const PNLab = (() => {
     }
     const pad = (md) => String(md).split('/').map((x) => x.padStart(2, '0')).join('/');
     const pathogen = [...newCul.map((e) => ({ day: e.day, md: pad(e.md), label: e.label, res: e.res || '-' })), ...culPend.map((e) => ({ ...e, md: pad(e.md) }))].sort((a, b) => a.day - b.day);
-    const image = imgPend.map((e) => ({ ...e, md: pad(e.md) })).sort((a, b) => a.day - b.day);
+    // PACS 上 10 天內做了、還沒有報告的檢查：日期與名稱照 PACS 寫
+    if (pacsDone) {
+      const ord = (n) => Math.floor(n / 100) * 31 + n % 100;
+      for (const x of pacsDone) {
+        if (ord(x.day) < ord(todayNum) - 10 || ord(x.day) > ord(todayNum)) continue;
+        if ((pacsAll || []).some((p) => sameExam(norm(p.title), norm(x.title)) && Math.abs(ord(p.day) - ord(x.day)) <= 1)) continue;
+        const key = 'img|' + x.day + '|' + norm(x.title); if (seen.has(key)) continue; seen.add(key);
+        imgPend.push({ day: x.day, md: `${Math.floor(x.day / 100)}/${x.day % 100}`, fam: '', sd: x.day, at: 0, idx: imgPend.length, title: x.title.trim() });
+      }
+    }
+    // 同一項檢查改開：同部位同種類、起日同一天的，只留最後開的那筆
+    const imgKeep = imgPend.filter((e) => !imgPend.some((x) => x !== e && x.fam === e.fam && e.fam && x.sd === e.sd && (x.at > e.at || (x.at === e.at && x.idx > e.idx))));
+    const image = imgKeep.map(({ fam, sd, at, idx, ...e }) => ({ ...e, md: pad(e.md) })).sort((a, b) => a.day - b.day);
     const lab = out.join('\n');
     const parts = [lab];
     if (pathogen.length) parts.push('[Pathogen]\n' + pathogen.map((e) => `<${e.md}> ${e.label}: ${e.res}`).join('\n'));
@@ -348,6 +420,6 @@ const PNLab = (() => {
     // text：整份（給批次輸出）；lab／pathogen／image：分開的三部分（給病程頁工作畫面各自併進對應的段落）
     return { text: parts.filter(Boolean).join('\n') || '（上一篇之後沒有新的檢驗結果）', cutoff, lab, pathogen, image };
   }
-  return { parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol };
+  return { parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol, pathoKey };
 })();
 if (typeof module !== 'undefined') module.exports = PNLab; else window.PNLab = PNLab;

@@ -86,6 +86,8 @@ const PNW_VIEW = (() => {
     const now = () => M.now;
     const base = () => (fin(M.base) ? M.base : M.now - DAY);
     const dayNo = (start, at) => Math.round((dayStart(at == null ? now() : at) - dayStart(start)) / DAY) + 1;
+    // [Abx] 一行：「Brosym 2000 mg IV Q12H 11/23- (D11)」；已停的寫「… 11/23-12/01」（使用者 2026-12-03）
+    const abxLineOf = (a) => { const head = [a.name, a.dose].filter(Boolean).join(' '); return a.end != null ? `${head} ${md(a.start)}-${md(a.end)}` : `${head} ${md(a.start)}- (D${dayNo(a.start)})`; };
     const stateNote = (key, label) => (M.err[key] ? `<p class="note err">${esc(label)}抓取失敗：${esc(M.err[key])}</p>` : M.loading.has(key) ? `<p class="note">${esc(label)}載入中…</p>` : '');
     let sayTimer = 0;
     function say(msg, kind) {
@@ -696,7 +698,7 @@ const PNW_VIEW = (() => {
       const live = abxList.filter((a) => a.end == null);
       const endedAll = abxList.filter((a) => a.end != null).sort((a, b) => b.end - a.end);
       const ended = endedAll.filter((a) => a.end > now() - 10 * DAY), older = endedAll.filter((a) => a.end <= now() - 10 * DAY);
-      const abxLine = (a) => (a.end != null ? `${a.name} ${md(a.start)}-${md(a.end)}` : `${a.name} ${md(a.start)}- (D${dayNo(a.start)})`);
+      const abxLine = abxLineOf;
       const abxBlock = () => [...endedAll, ...live].sort((a, b) => a.start - b.start).map(abxLine).join('\n');
       const meds = ((M.meds && M.meds.today) || []).filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
       h += secOpen('meds', '目前用藥', `<span class="meta">${live.length + meds.length} 項 · 今日給藥紀錄</span><span class="sp"></span>${abxList.length ? insBtn(abxBlock, '[Abx] 全部日程', 'Abx') : ''}`);
@@ -917,7 +919,11 @@ const PNW_VIEW = (() => {
       if (pending.length) h += `<div class="sub-h">未發報告<span>${pending.length} 份</span></div><ul>${pending.map(cxRow).join('')}</ul>`;
       if (grown.length) h += `<div class="sub-h">有長<span>${grown.length} 份</span></div><ul>${grown.map(cxRow).join('')}</ul>`;
       if (quiet.length) h += `<div class="sub-h">沒長<span>${quiet.length} 份</span><span class="sp" style="flex:1"></span><button class="linkbtn" type="button" id="btnQuiet" aria-expanded="${ui.quiet}">${ui.quiet ? '收合' : '顯示'}</button></div><ul id="quietList" ${ui.quiet ? '' : 'hidden'}>${quiet.map(cxRow).join('')}</ul>`;
-      const others = (M.pending || []).map((p) => ({ p, items: p.items.filter((x) => !CX_ITEM.test(x.name)) })).filter((x) => x.items.length);
+      // TB PCR、Chlamydiae Antigen 這類病原檢驗列在下面的「病原檢驗」，不重複列在這裡
+      // （只在下面真的有那一項時才拿掉，醫囑查不到的照舊列在這裡）
+      const pk = (n) => (window.PNLab && window.PNLab.pathoKey ? window.PNLab.pathoKey(n) : '');
+      const isPatho = (n) => { const k = pk(n); return !!k && ptests.some((e) => pk(e.label) === k); };
+      const others = (M.pending || []).map((p) => ({ p, items: p.items.filter((x) => !CX_ITEM.test(x.name) && !isPatho(x.name)) })).filter((x) => x.items.length);
       if (others.length) h += `<div class="sub-h">其他未發檢驗<span>${others.length} 份檢體</span></div><ul>${others.map(({ p, items }) => `<li class="row"><span class="tag pending">未發</span><span class="main">${esc(items.map((x) => x.name).join('、'))} <span class="dose">${esc(p.spec)}</span></span><span class="sub">${fin(p.t) ? md(p.t) + ' ' + hm(p.t) : ''}</span>${insBtn(`${items.map((x) => x.name).join(', ')}: pending`, items[0].name)}</li>`).join('')}</ul>`;
       // 病原檢驗：Multiplex PCR、流感與新冠快篩、抹片染色。不是培養，但寫 note 時同樣放 [Pathogen]
       if (ptests.length) {
@@ -1167,11 +1173,14 @@ const PNW_VIEW = (() => {
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
     const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
     // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
-    const abxLineOf = (a) => (a.end != null ? `${a.name} ${md(a.start)}-${md(a.end)}` : `${a.name} ${md(a.start)}- (D${dayNo(a.start)})`);
     function abxItems() {
       const all = [...(M.abx || [])].sort((a, b) => a.start - b.start);
       const live = all.filter((a) => a.end == null), ended = all.filter((a) => a.end != null && a.end > now() - 10 * DAY);
-      return { all: all.map(abxLineOf).join('\n'), items: [...live, ...ended].map((a) => ({ label: a.name + (a.end != null ? '（已停）' : ` D${dayNo(a.start)}`), text: abxLineOf(a) })) };
+      return {
+        all: all.map(abxLineOf).join('\n'),
+        items: [...live, ...ended].map((a) => ({ label: a.name + (a.end != null ? '（已停）' : ` D${dayNo(a.start)}`), text: abxLineOf(a) })),
+        list: all.map((a) => ({ name: a.name, generic: a.generic || '', text: abxLineOf(a), live: a.end == null, end: a.end })),
+      };
     }
     function medItems() {
       const abxList = M.abx || [];

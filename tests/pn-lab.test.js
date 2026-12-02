@@ -228,3 +228,38 @@ test('抗藥性菌篩檢醫囑歸 Pathogen，不因名稱有 Vancomycin 變成 #
   const trough = PNLab.process(text, '', [order('Vancomycin trough (Specimen:BLO)', 1114)], [], 1115);
   assert.match(trough.lab, /#\. Drug\n11\/14\s+pending \(Vancomycin\)/);
 });
+
+test('TB PCR、Chlamydiae Antigen 這類病原檢驗醫囑歸 Pathogen，不列在 Lab 的 Others', () => {
+  const r = run('', [order('TB PCR (Specimen: SPUSITE:EXPECTORATED)'), order('Chlamydiae Antigen (Specimen: SPUSITE:EXPECTORATED)')]);
+  assert.doesNotMatch(r.lab, /TB PCR|Chlamyd|pending/);
+  assert.deepEqual(r.pathogen.map((e) => `${e.label}: ${e.res}`), ['TB PCR (sputum): pending', 'Chlamydia Ag (sputum): pending']);
+});
+
+test('病原檢驗的結果在 Lab 表格（Others 的 TB PCR 欄）：搬到 Pathogen，醫囑不再算 pending', () => {
+  const r = run(table('Others', ['TB PCR', 'LDH'], ['Neg', '180']), [order('TB PCR (Specimen: SPUSITE:)', 1115)]);
+  assert.doesNotMatch(r.lab, /TB PCR/);
+  assert.match(r.lab, /LDH/);
+  assert.deepEqual(r.pathogen.map((e) => `${e.label}: ${e.res}`), ['TB PCR: Neg']);
+});
+
+test('影像改開：同部位同種檢查只留最後開的那筆，日期寫開立日；停用的不算', () => {
+  const img = (name, act, orderDay, hm) => ({ name, type: '影醫', act, startDay: 1130, startMd: '11/30', orderDay, at: orderDay * 1440 + hm });
+  const rows = [img('CT With Contrast-Chest', '新增', 1130, 600), img('CT With/Without Contrast-Chest', '新增', 1201, 540), img('Chest : PA View', '新增', 1130, 500), img('Chest : PA View', '停用', 1130, 700)];
+  const r = PNLab.process('', '', rows, [], 1203);
+  assert.deepEqual(r.image.map((e) => `<${e.md}> ${e.title}`), ['<12/01> CT With/Without Contrast-Chest']);
+});
+
+test('不同天的追蹤影像各自保留', () => {
+  const img = (day) => ({ name: 'Chest : AP View (Supine)', type: '影醫', act: '新增', startDay: day, startMd: `${Math.floor(day / 100)}/${day % 100}` });
+  const r = PNLab.process('', '', [img(1201), img(1203)], [], 1203);
+  assert.equal(r.image.length, 2);
+});
+
+test('PACS 清單為準：做了沒報告的照 PACS 寫日期與名稱，被 PACS 涵蓋的醫囑不重複，還沒做的醫囑照列', () => {
+  const img = (name, day) => ({ name, type: '影醫', act: '新增', startDay: day, startMd: `${Math.floor(day / 100)}/${day % 100}` });
+  const rows = [img('CT With Contrast-Chest', 1130), img('CT With/Without Contrast-Chest', 1130), img('Chest : AP View (Supine)', 1130), img('Chest : AP View (Supine)', 1203)];
+  const reported = [{ day: 1130, title: 'Chest : AP View (Supine)' }];
+  const pacsDone = [{ day: 1201, title: 'CT With/Without Contrast-Chest' }, { day: 1130, title: 'Chest : AP View (Supine)' }, { day: 1103, title: 'Transthoracic cardiac echo' }];
+  const r = PNLab.process('', '', rows, reported, 1203, { pacsDone });
+  assert.deepEqual(r.image.map((e) => `<${e.md}> ${e.title}`), ['<12/01> CT With/Without Contrast-Chest', '<12/03> Chest : AP View (Supine)']);
+});

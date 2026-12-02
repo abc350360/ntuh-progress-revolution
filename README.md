@@ -75,6 +75,20 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.8.2（2026-12-03）[Image] pending 以 PACS 影像清單為準（使用者：實際做了什麼，PACS 會知道）：
+  - **新來源：** `ElectronicMedicalReportViewer/PACSImageShowList.aspx?PersonID=…`（病房清單每列的「Pacs」）。表格欄位是病歷號、單號、檢查日（YYYYMMDD）、檢查名稱、儀器；報告還沒發的檢查也在上面。GET、只讀，取近 30 天（`S.pacsList`、`M.pacsList`）。回來的清單沒有這位病人的病歷號就整份丟掉。
+  - **規則：**
+    - PACS 上 10 天內做了、OuterData 影像報告還沒有的，照 PACS 的檢查日與檢查名稱寫 pending。
+    - 醫囑在 PACS 上找得到同部位同種的檢查（起日前一天到之後 7 天），就不再另列；CT With Contrast 與 With/Without Contrast 算同一種。
+    - PACS 上還沒有的醫囑（還沒做）照醫囑寫 pending。
+    - PACS 清單沒載入或失敗時，退回 v0.8.1 只看醫囑的規則。
+  - 2026-12-03 在 HIS 看過一位病人的 PACS 清單：11/30 之後只有 12/01 的 CT With/Without Contrast-Chest。醫囑那邊有兩筆起日 11/30 的 CT，改用 PACS 之後只會寫 `<12/01> CT With/Without Contrast-Chest: pending`。單元測試用同樣的情境，實際頁面的抓取與解析還沒在 HIS 跑過。
+- v0.8.1（2026-12-03）修 v0.8.0 在 HIS 上看到的三個問題：
+  - **[Abx]：** 一行寫成「Brosym 2000 mg IV Q12H 11/23- (D11)」，已停的寫「… 11/23-12/01」。帶入列的「更新 [Abx]」與一鍵帶入會更新已經寫的那一行（認藥名或學名開頭），手寫的「| Emp. for PnA」保留；還在用、或上一篇之後才停但沒寫的補在段尾。
+  - **病原檢驗：** TB PCR、Chlamydiae Antigen、Mycoplasma、Legionella／肺炎鏈球菌尿液抗原、Aspergillus、Cryptococcal Ag、CMV／EBV／HIV／HBV 病毒量、PJP、C. difficile、IGRA 等歸 [Pathogen]（清單來自 ntuh-orders 個人套餐裡放在培養／其他 Pathogen 段的檢驗）。醫囑還沒出結果寫 `<MM/DD> TB PCR (sputum): pending`，不再列成 Lab 的 Others pending；結果在 Lab 表格（例如 Others 的 TB PCR 欄）時搬到 [Pathogen]，開單前一天到之後 7 天內有結果就不算 pending。HBsAg、Anti-HCV 留在 Serology。第三欄「其他未發檢驗」裡已經列在「病原檢驗」的項目不再重複。
+  - **[Image] pending：** 影像醫囑被停用、取消也算撤掉（以前只認刪除）。同一天起日、同部位同種檢查改開（CT With Contrast → With/Without Contrast）只留最後開的那筆。日期取起日、開立日與之後「修改」改到的日子中最晚的（7 天內）。醫囑列多存了開立日與時間（`orderDay`、`at`）。
+  - **還沒在 HIS 確認：** 那位病人的兩筆 CT 醫囑實際是什麼狀態（停用？修改？開立日？）沒有讀到原始資料；上面的規則是依畫面推的。更新後請在同一位病人看 [Image] 是否只剩 `<12/01> CT With/Without Contrast-Chest: pending`。
+  - `src/pn-lab.js` 已同步到 ntuh-progress-writer。
 - v0.8.0（2026-12-03）內科結構化 note 打字省時間：
   - **欄位展開（工具列「展開」，預設開）：** PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；只放大、不縮得比 HIS 原本小。空的 Brief Summary of yesterday 收成一行，點進去或有內容時回到原本高度。關掉就回到 HIS 原本的高度，設定記在 `pnw.fit`。
   - **V/S：** HIS 開新 note 時 Objective 會自己帶「T/P/R、BP、Pain: 0 分」，以前「帶入」看到 Pain 那行就不動。現在 V/S 舊數值換成新的，Pain 那一行保留在後面。

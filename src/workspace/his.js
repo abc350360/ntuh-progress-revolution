@@ -442,7 +442,9 @@ const PNW_HIS = (() => {
         const cell = c[iName].cloneNode(true); for (const b of cell.querySelectorAll('b')) b.before(' ');
         const name = txt(cell).replace(/\s*計價別\s*[:：].*$/, '');
         const sd = (iStart >= 0 && txt(c[iStart]).match(/^(?:\d{4}\/)?(\d{1,2})\/(\d{1,2})/)) || (om && [null, om[1], om[2]]);
-        if (sd) rows.push({ type: iType >= 0 ? txt(c[iType]) : '', act: txt(c[iAct]), startDay: +sd[1] * 100 + +sd[2], startMd: `${sd[1].padStart(2, '0')}/${sd[2].padStart(2, '0')}`, name });
+        // orderDay／at：開立日（滑鼠停留說明裡的「開立日」）。影像改開時用來判斷哪一張是最後開的、寫哪一天
+        if (sd) rows.push({ type: iType >= 0 ? txt(c[iType]) : '', act: txt(c[iAct]), startDay: +sd[1] * 100 + +sd[2], startMd: `${sd[1].padStart(2, '0')}/${sd[2].padStart(2, '0')}`, name,
+          orderDay: om ? +om[1] * 100 + +om[2] : null, at: om ? (+om[1] * 100 + +om[2]) * 1440 + +om[3] * 60 + +om[4] : NaN });
         if (!om) continue;
         const sm = title.match(/簽收日\s*[:：]\s*(\d{4})\/(\d{1,2})/);
         const y = sm ? +sm[1] - (+om[1] > +sm[2] ? 1 : 0) : now.getFullYear();
@@ -499,6 +501,35 @@ const PNW_HIS = (() => {
         out.push({ ms, title: seg[0].replace(/^\d{4}\/\d{2}\/\d{2}\s*/, '').replace(/\s*\(V\d+\)\s*$/, ''), body, imp: (imp.trim() || body).replace(/\s+/g, ' ') });
       }
       return out.sort((a, b) => b.ms - a.ms);
+    }
+
+    /* ---------- PACS 影像清單：實際做了哪些檢查（報告還沒發的也在） ---------- */
+    // ElectronicMedicalReportViewer/PACSImageShowList.aspx（病房清單每列的「Pacs」）：欄位 病歷號／單號／檢查日（YYYYMMDD）／檢查名稱／儀器。
+    // 只讀；網址帶 PersonID。2026-12-03 在 HIS 看過一位病人的清單格式
+    async function pacsList(days = 30) {
+      if (!P.personId) throw new Error('沒有 PersonID');
+      const { html } = await getHtml(`${ORIGIN}/WebApplication/ElectronicMedicalReportViewer/PACSImageShowList.aspx?SESSION=${encodeURIComponent(P.SESSION)}&PersonID=${encodeURIComponent(P.personId)}&Seed=`);
+      const doc = parse(html);
+      const norm = (s) => txt(s).replace(/\s+/g, '');
+      let out = null;
+      for (const tb of doc.querySelectorAll('table')) {
+        const head = [...tb.rows].find((r) => [...r.cells].some((c) => norm(c) === '檢查日') && [...r.cells].some((c) => norm(c) === '檢查名稱'));
+        if (!head) continue;
+        const H = [...head.cells].map(norm);
+        const [iDay, iName, iMod, iChart] = ['檢查日', '檢查名稱', '儀器', '病歷號'].map((n) => H.indexOf(n));
+        out = [];
+        for (const tr of tb.rows) {
+          if (tr === head || tr.cells.length !== H.length) continue;
+          const m = txt(tr.cells[iDay]).match(/^(\d{4})(\d{2})(\d{2})$/);
+          if (!m) continue;
+          out.push({ ms: new Date(+m[1], +m[2] - 1, +m[3]).getTime(), name: txt(tr.cells[iName]), mod: iMod >= 0 ? txt(tr.cells[iMod]) : '', chart: iChart >= 0 ? txt(tr.cells[iChart]) : '' });
+        }
+        break;
+      }
+      if (!out) throw new Error('PACS 清單讀不到表格');
+      if (P.chart && out.length && !out.some((x) => x.chart === P.chart) && !html.includes(P.chart)) throw new Error('PACS 清單與病人不符，已丟棄');
+      const from = dayStart((+new Date()) - days * DAY);
+      return out.filter((x) => x.ms >= from).sort((a, b) => b.ms - a.ms);
     }
 
     /* ---------- 管路、體重（伺服器記住目前病人，要排隊） ---------- */
@@ -622,7 +653,7 @@ const PNW_HIS = (() => {
       } finally { fr.remove(); }
     }));
 
-    return { notes, noteText, noteFull, latestNote, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
+    return { notes, noteText, noteFull, latestNote, pacsList, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
   }
 
   return { context, sources, tsOf, dayStart, DAY };

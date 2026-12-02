@@ -75,6 +75,16 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.8.0（2026-12-03）內科結構化 note 打字省時間：
+  - **欄位展開（工具列「展開」，預設開）：** PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；只放大、不縮得比 HIS 原本小。空的 Brief Summary of yesterday 收成一行，點進去或有內容時回到原本高度。關掉就回到 HIS 原本的高度，設定記在 `pnw.fit`。
+  - **V/S：** HIS 開新 note 時 Objective 會自己帶「T/P/R、BP、Pain: 0 分」，以前「帶入」看到 Pain 那行就不動。現在 V/S 舊數值換成新的，Pain 那一行保留在後面。
+  - **Lab 照日期插入：** 「補進 [Lab]」與「帶入」把新的抽血日插在表格裡對的位置（11/29、12/01 之間補 11/30），同一天已有一列就不再加。跨年時月份比現在大超過 6 個月當作去年。
+  - **帶入列：** 游標停在 `[Abx]`、`[Lab]`、`[Pathogen]`、`[Image]`、`[Meds]`、`[I/O]`、`[Tube]` 段（或 Objective、Assessment of Catheterization 欄）時，工具列下面出現那一段可以帶入的資料，按一下插到游標處。
+  - **[Event] → 筆記 Timeline：** HIS 的筆記本（左上角「筆記」，例如「Timeline; Course」）在同一個編輯區打開。腳本認內容裡有 `==Timeline==` 那一行的文字框；游標點進去，帶入列出現「接上 [Event]」，把 note 裡 `[Event]` 段的每一筆（`- MM/DD …` 開頭，連同底下的細節行）接在 `==Timeline==` 最後一行下面。已經有的那一筆只補缺的細節行，全部都有就不動。`[Event]` 取自這一頁剛看過的 note；換頁後沒有就讀最新一篇 note（含 PAP）。**不會存檔**，要自己按筆記的儲存。
+  - **交班匣（工具列「交班」）：** 每位病人的病程頁按「加入這位病人」，收進最新一篇 note（結構化 note 連 PAP；admission note 轉成文字）與工作畫面的 V/S、I/O、Abx、培養、管路、影像、用藥、Lab。最後按「複製全部 N 位」，照床號排好複製成一段文字，到 Codex 貼一次。交班匣存在這台電腦瀏覽器的 localStorage（`pnw.tray`，分頁共用），20 小時後自動丟掉，也可以按「清空」。
+  - **病房清單的「交班複製」：** 同一支 userscript 現在也在 `OpenWard.aspx` 啟動，左下角（PN 批次鈕上面）多一個「交班複製」鈕。勾好病人後按一下，一次兩位讀每位最新一篇 note，照床號排好複製。抓完時瀏覽器若不讓寫剪貼簿，按鈕會變成「抓好了，按這裡複製」。
+  - 讀 note 全文用的查詢（`Notes.asmx/GetNoteContent`、`GetNoteTableContent`、`PAP.asmx/Get…PAP`）和 ntuh-progress-writer 的 PN 批次相同，都帶病人識別、只讀。
+  - 驗證：模擬頁（`&kind=progress&case=v08`）測過欄位展開、V/S 保留 Pain、Lab 補中間日期的排序與不重複、帶入列（[Abx]、[Lab]）、[Event] 接上筆記（使用者給的例子逐字一致、按兩次不重複）、交班匣。**真的 HIS 還沒看過**：欄位展開後的版面、筆記本的文字框是否在同一頁、PAP 查詢的內容與病房清單的「交班複製」都要在 HIS 上再確認。
 - v0.7.3（2026-11-30）「Screening for Vancomycin-resistant…」這類抗藥性菌篩檢醫囑歸 [Pathogen]，不再被當成 `#. Drug` 的 Vancomycin pending。
 - v0.7.2（2026-11-29）開 note 時不再自動收起左邊的 note 清單；要收起時按工具列的「清單」。
 - 安裝與更新：專案根目錄起靜態伺服器後，在裝有 Tampermonkey 的瀏覽器開 `http://localhost:8770/dist/pn-workspace.user.js`，Tampermonkey 會跳出安裝／更新頁。

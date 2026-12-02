@@ -38,6 +38,8 @@ html.pnw-on #NTUHWeb1_PnlBlankNote, html.pnw-on #NTUHWeb1_PnlBlankNote > div, ht
 html.pnw-on #BlankContentArea { width: 100% !important; box-sizing: border-box !important; }
 html.pnw-on #${ED}, html.pnw-on #NTUHWeb1_BlankNoteMainTab_txbBlankTitle { width: 100% !important; box-sizing: border-box !important; }
 html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !important; }
+/* 欄位展開：空的 Brief Summary of yesterday 收成一行，點進去（或有內容）才回到原本的高度 */
+html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height: 0 !important; overflow: hidden !important; resize: none !important; }
 `;
   const style = document.createElement('style');
   style.id = 'pnw-page-css'; style.textContent = PAGE_CSS;
@@ -65,7 +67,8 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     view.setListPressed(!noList);
     view.setHidden(hidden);
   }
-  const onResize = () => layout();
+  let fitTimer = 0;
+  const onResize = () => { layout(); clearTimeout(fitTimer); fitTimer = setTimeout(() => fitAll(), 150); };
   window.addEventListener('resize', onResize);
 
   /* ---------- 原生文字框 ---------- */
@@ -75,13 +78,22 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   let picked = null, typing = false;
   const pos = new WeakMap();
   const shown = (el) => !!(el && el.isConnected && el.offsetParent);
-  const isField = (t) => !!t && t.nodeType === 1 && t.tagName === 'TEXTAREA' && !host.contains(t) && t.id !== 'pnwdiag' && !/Title$/.test(t.id);
+  const isField = (t) => !!t && t.nodeType === 1 && t.tagName === 'TEXTAREA' && !host.contains(t) && t.id !== 'pnwdiag' && t.id !== 'pnwclip' && !/Title$/.test(t.id);
   function fields() {
     const box = document.getElementById('editcontent') || document.body;
     return [...box.querySelectorAll('textarea')].filter((t) => isField(t) && shown(t));
   }
-  const saveCaret = (e) => { const t = e.target; if (!isField(t)) return; pos.set(t, { s: t.selectionStart, e: t.selectionEnd }); if (!typing) picked = t; };
-  ['focusin', 'keyup', 'mouseup', 'select', 'input'].forEach((ev) => document.addEventListener(ev, saveCaret, true));
+  const saveCaret = (e) => {
+    const t = e.target; if (!isField(t)) return;
+    pos.set(t, { s: t.selectionStart, e: t.selectionEnd }); if (!typing) picked = t;
+    if (e.type === 'input' || e.type === 'focusin') fitOne(t);
+    if (e.type === 'focusin' || (e.type === 'focusout' && FOLD.test(t.id))) fitOne(t);
+    if (e.type === 'input' || e.type === 'focusout') captureEvent(t);
+    clearTimeout(ctxTimer); ctxTimer = setTimeout(updateCtx, 120);
+  };
+  let ctxTimer = 0;
+  const CARET_EVENTS = ['focusin', 'focusout', 'keyup', 'mouseup', 'select', 'input'];
+  CARET_EVENTS.forEach((ev) => document.addEventListener(ev, saveCaret, true));
   /** 欄位名稱：往上找最近的標題列（同一欄的那一格），找不到就回空字串 */
   // HIS 結構化 note 的欄位 id（2026-11-15 從病程頁隱藏的面板讀到的）
   const FIELD_IDS = [
@@ -124,6 +136,33 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     return ta;
   }
   const where = (ta) => { const n = fieldName(ta); return n ? `到「${n}」` : ''; };
+
+  /* ---------- 欄位展開：PAP 的診斷、Assessment、Plan 依內容拉高（不用在小格子裡捲）；空的 Brief Summary of yesterday 收成一行 ---------- */
+  // 只改文字框的高度，不搬動任何表單元素；「展開」鈕關掉就回到 HIS 原本的高度
+  const GROW = /(?:txbProblem|txbAssessment|txbPlan)\d+$/;
+  const FOLD = /BrifSummaryOfYesterday$/;
+  let fitOn = pref('fit', '1') === '1';
+  function fitOne(t) {
+    if (!t || t.tagName !== 'TEXTAREA') return;
+    if (FOLD.test(t.id)) { t.classList.toggle('pnw-fold', fitOn && !hidden && !t.value.trim()); return; }
+    if (!GROW.test(t.id) || !shown(t)) return;
+    if (!t.dataset.pnwH) { t.dataset.pnwH = String(t.offsetHeight); t.dataset.pnwS = t.style.height; t.dataset.pnwB = t.style.boxSizing; }
+    if (!fitOn || hidden) { t.style.height = t.dataset.pnwS || ''; t.style.boxSizing = t.dataset.pnwB || ''; return; }
+    const h0 = +t.dataset.pnwH, x = window.scrollX, y = window.scrollY;
+    t.style.boxSizing = 'border-box';
+    t.style.height = h0 + 'px';                        // 先回到原本高度再量，內容變少時才縮得回來
+    const want = Math.max(h0, t.scrollHeight + (t.offsetHeight - t.clientHeight) + 2);
+    if (want !== h0) t.style.height = want + 'px';
+    if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+  }
+  function fitAll() {
+    const box = document.getElementById('editcontent') || document.body;
+    for (const t of box.querySelectorAll('textarea')) if (GROW.test(t.id) || FOLD.test(t.id)) fitOne(t);
+  }
+  function toggleFit() {
+    fitOn = !fitOn; setPref('fit', fitOn ? '1' : '0'); view.setFit(fitOn); fitAll();
+    view.say(fitOn ? '已展開：PAP 的診斷、Assessment、Plan 依內容拉高；空的 Brief Summary of yesterday 收成一行' : '已回到 HIS 原本的欄位高度', 'done');
+  }
   // 用 execCommand 寫入，Ctrl+Z 才復原得回來，HIS 自己掛的 input 事件也收得到
   function typeInto(ta, s, e, text) {
     typing = true;
@@ -161,6 +200,16 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     const parts = [r.done.length ? '[Lab]：' + r.done.join('、') : '', pa.added || pa.updated || pa.moved ? '[Pathogen]：' + datedMsg(pa, '結果') : ''].filter(Boolean);
     if (!parts.length) { view.say(r.why, 'warn'); return; }
     view.say(`已補進${fieldName(ta) ? `「${fieldName(ta)}」` : ''} ${parts.join('；')}（Ctrl+Z 可復原；還沒存檔）`, 'done');
+  }
+  /** Lab 表格一列開頭的日期（與時間）。跨年：月份比現在大超過 6 個月就當作去年 */
+  function rowKey(line) {
+    const m = String(line).trim().match(/^(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?(?!\d)/);
+    if (!m) return null;
+    const now = new Date(), mon = +m[1];
+    const y = now.getFullYear() - (mon - (now.getMonth() + 1) > 6 ? 1 : 0);
+    const hm = m[3] != null ? +m[3] * 60 + +m[4] : null;
+    const day = new Date(y, mon - 1, +m[2]).getTime();
+    return { day, hm, ms: day + (hm == null ? 0 : hm * 60000) };
   }
   /** 把新結果併進 ta 的 [Lab] 段。回傳 { done: 補了哪些表, why: 沒補的原因, insert: 找不到 [Lab] 段時可另外插入的文字 }，不自己顯示訊息 */
   function labMergeInto(ta) {
@@ -204,9 +253,19 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
       const cols = [...head.matchAll(/\S+/g)].map((m) => ({ k: m[0], at: m.index }));
       const newCols = sec.lines[0].trim().split(/\s{2,}/);
       const same = newCols.every((c) => cols.some((x) => x.k === c));
-      const have = new Set(lines.slice(hAt + 2, end).map((l) => l.trim().split(/\s{2,}/)[0]));
-      const rows = sec.lines.slice(1).filter((l) => l.trim() && !have.has(l.trim().split(/\s{2,}/)[0]));
+      const old = lines.slice(hAt + 2, end);
+      const have = new Set(old.map((l) => l.trim().split(/\s{2,}/)[0]));
+      // 同一天已經有一列（不管有沒有寫時間）就不再加，避免「12/01」出現兩次
+      const dup = (l) => { const k = rowKey(l); return !!k && old.some((o) => { const q = rowKey(o); return q && q.day === k.day && (q.hm == null || k.hm == null || q.hm === k.hm); }); };
+      const rows = sec.lines.slice(1).filter((l) => l.trim() && !have.has(l.trim().split(/\s{2,}/)[0]) && !dup(l));
       if (!rows.length) continue;
+      // 照日期（與時間）插在對的位置：11/29、12/01 之間補 11/30，而不是接在 12/01 後面
+      const putSorted = (row) => {
+        const k = rowKey(row);
+        let at = end;
+        if (k) for (let i = hAt + 2; i < end; i++) { const q = rowKey(lines[i]); if (q && q.ms > k.ms) { at = i; break; } }
+        lines.splice(at, 0, row); end++;
+      };
       if (same) {
         const out = rows.map((l) => {
           const parts = l.trim().split(/\s{2,}/);
@@ -215,7 +274,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
           cols.forEach((c) => { const i = newCols.indexOf(c.k); row = row.padEnd(Math.max(c.at, row.length + 2)) + (i >= 0 ? parts[i + 1] : '-'); });
           return row;
         });
-        lines.splice(end, 0, ...out);
+        out.sort((a, b) => ((rowKey(a) || { ms: Infinity }).ms - (rowKey(b) || { ms: Infinity }).ms)).forEach(putSorted);
       } else {
         // 欄位不一樣（多了新項目）：整張新表接在原表後面，由使用者決定怎麼併
         lines.splice(end, 0, sec.lines[0], ...rows);
@@ -236,6 +295,15 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   // （前一篇帶過來的舊數值，本來就要換掉）；夾了別的字就不動。
   const VS_LINE = /^\s*(?:\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}\s+)?(?:T\s*[:：]|BP\s*[:：]|SpO2\s*[:：]|體重\s*[:：])/i;
   const onlyVs = (text) => { const ls = text.split('\n').filter((l) => l.trim()); return ls.length > 0 && ls.every((l) => VS_LINE.test(l)); };
+  // HIS 開新 note 時 Objective 會自己帶「T: … P: … R: …／BP: …／Pain: 0 分」。Pain 不是生命徵象頁的資料，保留在後面
+  const KEEP_LINE = /^\s*(?:Pain|疼痛)\s*[:：]/i;
+  /** 換成新的 V/S 之後的整段文字；有 V/S 與 Pain 以外的內容就回 null（不動） */
+  function vsSwap(cur, vs) {
+    const ls = cur.replace(/\r/g, '').split('\n').filter((l) => l.trim());
+    if (!ls.length) return vs;
+    if (!ls.every((l) => VS_LINE.test(l) || KEEP_LINE.test(l))) return null;
+    return [vs, ...ls.filter((l) => KEEP_LINE.test(l))].join('\n');
+  }
   // 段落標題：[V/S]、[Lab]、[Image]… 或 ===Plan===。「[11/14] Sputum: …」這種日期開頭的是內容，不是標題
   const SEC_HEAD = /^\s*(?:\[(?!\d{1,2}\/\d{1,2}\])[^\]\n]+\]|={2,})/;
   /** 在 free note 裡找 [名稱] 段：內容是 lines[from..to)，不含段尾的空行 */
@@ -366,15 +434,17 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     else if (free) {
       const lines = linesOf(free), b = block(lines, /^\s*\[V\/S\]/i);
       const cur = b ? lines.slice(b.from, b.to).join('\n') : '';
+      const next = b ? vsSwap(cur, vs.text) : null;
       if (!b) skip.push('V/S：note 裡沒有 [V/S] 段');
-      else if (cur.trim() === vs.text.trim()) skip.push('V/S：已經是這組數值');
-      else if (!cur.trim() || onlyVs(cur)) { setBlock(free, lines, b, vs.text); done.push(`[V/S]（${cur.trim() ? '換成' : '填入'}${vs.when}）`); }
+      else if (next != null && cur.trim() === next.trim()) skip.push('V/S：已經是這組數值');
+      else if (next != null) { setBlock(free, lines, b, next); done.push(`[V/S]（${cur.trim() ? '換成' : '填入'}${vs.when}）`); }
       else skip.push('V/S：[V/S] 段有數值以外的內容');
     } else {
       const o = by(/txbObject$/) || by(/PhysicalExamAndAssessment$/);
+      const next = o ? vsSwap(o.value, vs.text) : null;
       if (!o) skip.push('V/S：這種 note 沒有放生命徵象的欄位');
-      else if (o.value.trim() === vs.text.trim()) skip.push(`V/S：${nm(o)} 已經是這組數值`);
-      else if (!o.value.trim() || onlyVs(o.value)) { const was = o.value.trim(); typeInto(o, 0, o.value.length, vs.text); done.push(`${nm(o)}（${was ? '換成' : '填入'}${vs.when}的 V/S）`); }
+      else if (next != null && o.value.trim() === next.trim()) skip.push(`V/S：${nm(o)} 已經是這組數值`);
+      else if (next != null) { const was = o.value.trim(); typeInto(o, 0, o.value.length, next); done.push(`${nm(o)}（${was ? '換成' : '填入'}${vs.when}的 V/S${/Pain/i.test(next) ? '，Pain 保留' : ''}）`); }
       else skip.push(`V/S：${nm(o)} 已有其他內容`);
     }
 
@@ -413,6 +483,210 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     }
 
     view.say((done.length ? '已帶入：' + done.join('；') : '沒有可以帶入的內容') + (skip.length ? '｜沒動：' + skip.join('；') : '') + (done.length ? '（Ctrl+Z 可復原；還沒存檔）' : ''), done.length ? 'done' : 'warn');
+  }
+
+  /* ---------- 帶入列：游標停在哪一段，就把那一段用得到的資料放在工作畫面最上面 ---------- */
+  const SEC_KIND = [
+    [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
+    [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
+    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'],
+  ];
+  /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
+  function sectionAt(ta) {
+    const at = (pos.get(ta) || { s: ta.selectionStart }).s;
+    const ls = ta.value.slice(0, at).replace(/\r/g, '').split('\n');
+    for (let i = ls.length - 1; i >= 0; i--) {
+      const m = ls[i].match(/^\s*\[([^\]\n]+)\]/);
+      if (m && !/^\d{1,2}\/\d{1,2}$/.test(m[1].trim())) return m[1].trim();
+      if (/^\s*={2,}/.test(ls[i])) return '';
+    }
+    return '';
+  }
+  const kindOf = (name) => { for (const [re, k] of SEC_KIND) if (re.test(name)) return k; return ''; };
+  const notebookOf = (t) => !!t && /^\s*==\s*Timeline\s*==\s*$/im.test(t.value);
+  function mergeSection(spec, list, what) {
+    const ta = shown(picked) ? picked : null;
+    if (!ta || ta.readOnly || ta.disabled) { view.say('先在要補的欄位裡點一下', 'warn'); return; }
+    const r = datedMergeInto(ta, list(), spec, ta.id !== ED);
+    view.say(r.added || r.updated || r.moved ? `已補進${where(ta)} ${spec.name}：${datedMsg(r, what)}（Ctrl+Z 可復原；還沒存檔）` : r.why, r.added || r.updated || r.moved ? 'done' : 'warn');
+  }
+  function ctxModel(ta) {
+    if (notebookOf(ta)) return eventModel(ta);
+    const sec = sectionAt(ta);
+    let kind = kindOf(sec);
+    if (!kind && !sec) kind = /txbObject$|PhysicalExamAndAssessment$/.test(ta.id) ? 'vs' : /BSIBundle$/.test(ta.id) ? 'tube' : '';
+    const vs = view.vsText(), tubes = view.tubesText();
+    switch (kind) {
+      case 'abx': { const a = view.abxItems(); return a.items.length ? { title: '[Abx]', items: [{ label: '整個住院期間', text: a.all, main: true }, ...a.items] } : { title: '[Abx]', hint: M.loading.has('abx') ? '抗生素載入中…' : '這次住院沒有抗生素紀錄' }; }
+      case 'lab': return { title: '[Lab]', items: [{ label: '補進 [Lab]（照日期排）', act: labMerge, main: true, tip: '把 [Lab] 最後日期之後的新結果（或在 Lab 表頭勾的抽血日）照日期插進表格' }, { label: '新抽血日的表格', text: () => view.labNewText().text }], hint: '要補較早的日子：在右邊 Lab 表頭「帶入」勾那一天' };
+      case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.title}: ${e.text}`, text: `<${e.md}> ${e.title}: ${e.text}` }))] }; }
+      case 'image': { const es = imageEntries(); const all = (M.pacs || []).slice(0, 8).map((p) => ({ label: `${mdOf(p.ms)} ${p.title}`, text: `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 600)}` })); return { title: '[Image]', items: [{ label: '補進 [Image]', act: () => mergeSection(IMAGE, imageEntries, '報告'), main: true }, ...all], hint: es.length ? '' : '上一篇之後沒有新的影像' }; }
+      case 'vs': return { title: 'V/S', items: [vs.text && { label: `V/S（${vs.when.trim()}）`, text: vs.text, main: true }, { label: 'I/O', text: () => view.ioText() }].filter(Boolean) };
+      case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
+      case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
+      case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
+      case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
+      default: return null;
+    }
+  }
+  let trayOpen = false;
+  function updateCtx() {
+    if (trayOpen) return;
+    const ta = shown(picked) ? picked : null;
+    let model = null;
+    try { model = ta ? ctxModel(ta) : null; } catch (e) { console.warn('[pn-workspace] 帶入列', e); }
+    view.showCtx(model);
+  }
+
+  /* ---------- [Event] → 左上角筆記「Timeline; Course」的 ==Timeline== 底下 ---------- */
+  // 腳本不存筆記：只把文字放進筆記的文字框，使用者自己按筆記的儲存
+  const EVH = /^\s*[-‧•]\s*\d{1,2}\/\d{1,2}\b/;               // 一筆事件的開頭：「- 12/02 …」
+  const norm = (x) => String(x).replace(/\s+/g, ' ').trim();
+  let evCap = null;                                           // 最近在 note 裡看到的 [Event] 段：{ text, at }
+  function eventText(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    const head = lines.findIndex((l) => /^\s*(?:A:\s*)?\[Events?\]\s*$/i.test(l));
+    if (head < 0) return '';
+    let to = head + 1;
+    while (to < lines.length && !SEC_HEAD.test(lines[to]) && !/^(?:#\d+ |  [AP]: )/.test(lines[to])) to++;
+    while (to > head + 1 && !lines[to - 1].trim()) to--;
+    return lines.slice(head + 1, to).join('\n');
+  }
+  function captureEvent(t) {
+    if (!t || notebookOf(t)) return;
+    const ev = eventText(t.value);
+    if (ev.trim()) evCap = { text: ev, at: (+new Date()) };
+  }
+  /** [Event] 段切成一筆一筆：{ head, body }。開頭不是「- MM/DD」的行併進上一筆 */
+  function eventGroups(text) {
+    const out = [];
+    for (const l of String(text).split('\n')) {
+      if (EVH.test(l) || (!out.length && l.trim())) out.push({ head: l, body: [] });
+      else if (out.length) out[out.length - 1].body.push(l);
+    }
+    for (const g of out) while (g.body.length && !g.body[g.body.length - 1].trim()) g.body.pop();
+    return out;
+  }
+  /** 算出接上之後的筆記：已經有的那一筆只補缺的細節行，沒有的整筆接在 ==Timeline== 最後一行下面 */
+  function eventMerge(nbText, groups) {
+    const lines = nbText.replace(/\r/g, '').split('\n');
+    const t = lines.findIndex((l) => /^\s*==\s*Timeline\s*==\s*$/i.test(l));
+    if (t < 0) return null;
+    let e = t + 1; while (e < lines.length && !/^\s*==[^=].*==\s*$/.test(lines[e])) e++;
+    let end = e; while (end > t + 1 && !lines[end - 1].trim()) end--;
+    let added = 0, extended = 0;
+    for (const g of groups) {
+      let hi = -1; for (let i = t + 1; i < end; i++) if (norm(lines[i]) === norm(g.head)) { hi = i; break; }
+      if (hi < 0) { lines.splice(end, 0, g.head, ...g.body); end += 1 + g.body.length; added++; continue; }
+      let he = hi + 1; while (he < end && !EVH.test(lines[he])) he++;
+      while (he > hi + 1 && !lines[he - 1].trim()) he--;
+      const have = new Set(lines.slice(hi + 1, he).map(norm).filter(Boolean));
+      const miss = have.size ? g.body.filter((l) => l.trim() && !have.has(norm(l))) : g.body;
+      if (miss.some((l) => l.trim())) { lines.splice(he, 0, ...miss); end += miss.length; extended++; }
+    }
+    return { text: lines.join('\n'), added, extended };
+  }
+  let evFetch = null;                                         // 沒在這頁看到 [Event] 時，去讀最新一篇 note
+  function eventSource() {
+    if (evCap) return evCap.text;
+    if (!evFetch) {
+      evFetch = S.latestNote().then((r) => { const ev = r ? eventText(r.text) : ''; if (ev.trim() && !evCap) evCap = { text: ev, at: (+new Date()), from: r.n }; return ev; })
+        .catch(() => '').finally(() => setTimeout(updateCtx, 0));
+    }
+    return '';
+  }
+  function eventModel(nb) {
+    const src = eventSource();
+    if (!src.trim()) return { title: '筆記', hint: evFetch && !evCap ? '找 [Event] 中…（讀最新一篇 note）' : '這次沒有在 note 裡看到 [Event] 段' };
+    const r = eventMerge(nb.value, eventGroups(src));
+    if (!r) return { title: '筆記', hint: '這篇筆記沒有 ==Timeline== 這一行' };
+    const n = r.added + r.extended;
+    return { title: '筆記 Timeline', items: n ? [{ label: `接上 [Event]（新 ${r.added} 筆${r.extended ? `、補細節 ${r.extended} 筆` : ''}）`, act: () => eventApply(nb), main: true, tip: '接在 ==Timeline== 最後一行下面；已經有的不重複加。不會存檔' }] : [], hint: n ? (evCap && evCap.from ? `來源：${mdOf(evCap.from.ms)} 的 note` : '來源：剛才 note 的 [Event]') : '[Event] 的內容都已經在 Timeline 裡了' };
+  }
+  function eventApply(nb) {
+    if (!nb.isConnected || nb.readOnly || nb.disabled) { view.say('筆記目前不能編輯', 'warn'); return; }
+    const r = eventMerge(nb.value, eventGroups(eventSource()));
+    if (!r || !(r.added + r.extended)) { view.say('沒有可以接上的事件', 'warn'); return; }
+    const top = nb.scrollTop;
+    typeInto(nb, 0, nb.value.length, r.text);
+    nb.scrollTop = top;
+    view.say(`已接到 ==Timeline==：新 ${r.added} 筆${r.extended ? `、補細節 ${r.extended} 筆` : ''}（Ctrl+Z 可復原；請自己按筆記的儲存）`, 'done');
+    updateCtx();
+  }
+
+  /* ---------- 交班匣：每位病人最新的 note＋目前資料，最後一次複製全部貼給 Codex ---------- */
+  // 存在這台電腦瀏覽器的 localStorage（跨分頁共用），20 小時後自動丟掉；按「清空」立刻刪除
+  const TRAY = 'pnw.tray', TRAY_TTL = 20 * 3600e3;
+  function trayGet() {
+    let v = {}; try { v = JSON.parse(localStorage.getItem(TRAY) || '{}') || {}; } catch (e) { v = {}; }
+    const now = (+new Date());
+    for (const k of Object.keys(v)) if (!(now - v[k].at < TRAY_TTL)) delete v[k];
+    return v;
+  }
+  function traySet(v) { try { if (Object.keys(v).length) localStorage.setItem(TRAY, JSON.stringify(v)); else localStorage.removeItem(TRAY); } catch (e) { view.say('交班匣存不進瀏覽器：' + ((e && e.message) || e), 'warn'); } view.setTrayN(Object.keys(v).length); }
+  const onStorage = (e) => { if (e.key === TRAY) { view.setTrayN(Object.keys(trayGet()).length); if (trayOpen) showTray(); } };
+  window.addEventListener('storage', onStorage);
+  const bedKey = (b) => String(b || '').split('-').map((x) => (/^\d+$/.test(x) ? x.padStart(4, '0') : x.padStart(6, ' '))).join('-');
+  async function trayAdd() {
+    if (M.loading.size) { view.say('資料還在載入，等狀態列顯示「資料已更新」再按一次', 'warn'); return; }
+    view.say('讀最新一篇 note…');
+    let note = null, err = '';
+    try { note = await S.latestNote(); } catch (e) { err = (e && e.message) || String(e); }
+    const d = new Date(), today = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const [ward, room, bed] = String(P.bed || '').split('-');
+    const sec = (name, body) => (String(body || '').trim() ? `[${name}]\n${String(body).trim()}` : '');
+    const vs = view.vsText(), a = view.abxItems();
+    const pacs = (M.pacs || []).filter((p) => p.ms > (+new Date()) - 14 * DAY).reverse().map((p) => `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 400)}`).join('\n');
+    const nt = note ? `【最新 note】${mdOf(note.n.ms)} ${new Date(note.n.ms).toTimeString().slice(0, 5)} ${note.n.title}\n${note.text}` : `【最新 note】讀取失敗${err ? '：' + err : '（這次住院沒有 progress 類 note）'}`;
+    const text = [
+      `===== ${[ward, room, bed].filter(Boolean).join(' ')} ${P.name} ${P.chart} ${P.sex} ${P.age} 入院 ${P.adm} =====`,
+      nt,
+      `【工作畫面資料，${today} 擷取】`,
+      sec('V/S', vs.text), sec('I/O', view.ioText()), sec('Abx', a.all),
+      sec('Pathogen', pathogenEntries().map((e) => `<${e.md}> ${e.title}: ${e.text}`).join('\n')),
+      sec('Tube', view.tubesText().text), sec('Image', pacs), sec('Meds', view.medItems().map((m) => m.text).join('\n')),
+      sec('Lab', view.labText()),
+    ].filter(Boolean).join('\n\n');
+    const v = trayGet();
+    v[P.chart || P.acct] = { at: (+new Date()), bed: P.bed, name: P.name, text };
+    traySet(v);
+    view.say(`已收進交班匣：${P.bed} ${P.name}${note ? '' : '（⚠ note 沒讀到，只有工作畫面資料）'}，目前 ${Object.keys(v).length} 位`, note ? 'done' : 'warn');
+    showTray();
+  }
+  function trayText(v) {
+    const list = Object.values(v).sort((x, y) => bedKey(x.bed).localeCompare(bedKey(y.bed)));
+    return `以下是 ${list.length} 位病人的最新資料，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。\n\n` + list.map((x) => x.text).join('\n\n\n');
+  }
+  async function trayCopy() {
+    const v = trayGet(), n = Object.keys(v).length;
+    if (!n) { view.say('交班匣是空的：先在每位病人的病程頁按「加入這位病人」', 'warn'); return; }
+    const text = trayText(v);
+    const ok = await copyText(text);
+    view.say(ok ? `已複製 ${n} 位病人（${text.length} 字），到 Codex 貼上就好` : '複製失敗：瀏覽器不讓寫剪貼簿，再按一次試試', ok ? 'done' : 'warn');
+  }
+  function showTray() {
+    trayOpen = true;
+    const v = trayGet(), list = Object.values(v).sort((x, y) => bedKey(x.bed).localeCompare(bedKey(y.bed)));
+    const mine = !!v[P.chart || P.acct];
+    view.showCtx({ title: `交班匣 ${list.length} 位`, items: [
+      { label: mine ? '更新這位病人' : '加入這位病人', act: trayAdd, main: true, tip: '讀最新一篇 note（含 PAP），加上 V/S、I/O、Abx、培養、管路、影像、用藥與 Lab' },
+      list.length && { label: `複製全部 ${list.length} 位`, act: trayCopy, tip: '照床號排好，複製成一段文字，到 Codex 貼一次' },
+      mine && { label: '移出這位', act: () => { const w = trayGet(); delete w[P.chart || P.acct]; traySet(w); showTray(); } },
+      list.length && { label: '清空', act: () => { traySet({}); view.say('交班匣已清空', 'done'); showTray(); } },
+      { label: '關閉', act: () => { trayOpen = false; view.showCtx(null); updateCtx(); } },
+    ].filter(Boolean), hint: list.length ? list.map((x) => `${x.bed} ${x.name}`).join('、') : '還沒有病人' });
+  }
+  function toggleTray() { if (trayOpen) { trayOpen = false; view.showCtx(null); updateCtx(); } else showTray(); }
+  /** 寫剪貼簿：先用 Clipboard API，不行再用 execCommand('copy') */
+  async function copyText(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
+    const ta = document.createElement('textarea');
+    ta.id = 'pnwclip'; ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;width:10px;height:10px;opacity:0';
+    document.documentElement.appendChild(ta);
+    const keep = document.activeElement;
+    typing = true;
+    try { ta.select(); return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); typing = false; if (keep && keep.focus) keep.focus(); }
   }
 
   /* ---------- 抓資料 ---------- */
@@ -495,11 +769,11 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   }
 
   const view = PNW_VIEW.create(root, M, {
-    insert, labMerge, fillAll,
+    insert, labMerge, fillAll, toggleFit, tray: toggleTray,
     reload: () => load(),
     needVitals: (days) => need('vit', days, ['tpr', 'io'], '生命徵象與 I/O'),
     needLabs: (days) => need('lab', days, ['labs'], '檢驗'),
-    hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); },
+    hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); fitAll(); },
     toggleList: () => { const off = document.documentElement.classList.contains('pnw-nolist'); listMode = off ? 'show' : 'hide'; layout(); },
     setBase: (ms) => {
       M.base = ms; view.render();
@@ -512,6 +786,10 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   const onDom = () => {
     const all = fields();
     const has = all.length > 0;
+    fitAll();
+    for (const t of all) captureEvent(t);
+    if (picked && !shown(picked)) picked = null;
+    updateCtx();
     if (has !== hadEditor) {
       hadEditor = has; layout();
       if (has && !hidden) { const pnl = all[0].closest('[id*="Pnl"]') || all[0]; pnl.scrollIntoView({ block: 'start' }); }
@@ -521,15 +799,20 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   const mo = new MutationObserver(() => { clearTimeout(moTimer); moTimer = setTimeout(onDom, 120); });
   mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 
+  view.setFit(fitOn); view.setTrayN(Object.keys(trayGet()).length);
   layout(); onDom();
   load();
   const destroy = () => {
     loadSeq++; mo.disconnect(); clearTimeout(moTimer);
     window.removeEventListener('resize', onResize);
-    ['focusin', 'keyup', 'mouseup', 'select', 'input'].forEach((ev) => document.removeEventListener(ev, saveCaret, true));
+    clearTimeout(ctxTimer);
+    CARET_EVENTS.forEach((ev) => document.removeEventListener(ev, saveCaret, true));
+    window.removeEventListener('storage', onStorage);
+    for (const t of document.querySelectorAll('textarea[data-pnw-h]')) { t.style.height = t.dataset.pnwS || ''; t.style.boxSizing = t.dataset.pnwB || ''; delete t.dataset.pnwH; }
+    for (const t of document.querySelectorAll('textarea.pnw-fold')) t.classList.remove('pnw-fold');
     host.remove(); style.remove();
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.3' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), version: '0.8.0' };
 })();

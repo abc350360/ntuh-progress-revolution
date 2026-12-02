@@ -17,6 +17,16 @@ const PNW_HIS = (() => {
     return m ? new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime() : NaN;
   };
   const dayStart = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
+  // HTML 轉成保留換行的文字（admission note 的 HTMLTable 用）：放在畫面外量 innerText
+  function htmlText(html) {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;left:-99999px;top:0;width:900px;white-space:normal';
+    box.innerHTML = String(html || '').replace(/<(script|style)[\s\S]*?<\/\1>/gi, '');
+    document.body.appendChild(box);
+    const t = box.innerText;
+    box.remove();
+    return t;
+  }
   const dec = (s) => [['A0010 0111', "'"], ['A0011 1100', '<'], ['A0011 1110', '>'], ['A0010 0110', '&'], ['A0101 1111', '_'], ['A0000 0000', ','], ['A0000 0001', '+']]
     .reduce((a, [e, r]) => a.split(e).join(r), String(s ?? ''));
 
@@ -113,6 +123,31 @@ const PNW_HIS = (() => {
       if (n.type === 'admission') return '';
       const c = await postJson(SVC + 'Notes.asmx/GetNoteContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, StrInDate: P.adm ? P.adm + ' 00:00' : '', HospCode: 'T0', EmpNo: '', Status: '' }), notetype: n.rawType });
       return [dec(c && c.Content), dec(c && c.BriefSummary)].filter((s) => s.trim()).join('\n\n').replace(/\r/g, '');
+    }
+    /** 整篇 note 的文字（交班用）：結構化 note 另外接上 PAP；admission note 是 HTML 表格，轉成文字。和 ntuh-progress-writer 的 batch.js 同一套查詢 */
+    const PAP_METHOD = { progress: 'GetProgressNotePAP', weekly: 'GetWeeklySummaryPAP', onservice: 'GetOnServicePAP', offservice: 'GetOffServicePAP' };
+    async function noteFull(n) {
+      if (n.type === 'admission') {
+        const c = await postJson(SVC + 'Notes.asmx/GetNoteTableContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, EmpNo: '', EmrDocCode: '', CompleteFlag: '' }), notetype: 'admission' });
+        return htmlText(dec(c && c.HTMLTable)).trim();
+      }
+      let text = await noteText(n);
+      const m = PAP_METHOD[n.type];
+      if (m) {
+        try {
+          const pap = await postJson(SVC + 'PAP.asmx/' + m, { jsonstring: JSON.stringify({ AccountNo: P.acct, SeqNo: n.seq, Version: n.ver }), notetype: n.rawType });
+          const lines = (Array.isArray(pap) ? pap : []).flatMap((r, i) => [
+            ...(r.Problem || []).map((x) => `#${i + 1} ${dec(x)}`), ...(r.Assessment || []).map((x) => `  A: ${dec(x)}`), ...(r.Plan || []).map((x) => `  P: ${dec(x)}`)]);
+          if (lines.length) text += '\n\n[PAP]\n' + lines.join('\n');
+        } catch (e) { text += '\n\n⚠ PAP 讀取失敗：' + ((e && e.message) || e); }
+      }
+      return text.replace(/\r/g, '').trim();
+    }
+    /** 最新一篇 progress 類 note（含 admission）：{ n, text }，沒有就 null */
+    async function latestNote() {
+      const list = await notes();
+      if (!list.length) return null;
+      return { n: list[0], text: await noteFull(list[0]) };
     }
 
     /* ---------- 生命徵象 ---------- */
@@ -587,7 +622,7 @@ const PNW_HIS = (() => {
       } finally { fr.remove(); }
     }));
 
-    return { notes, noteText, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
+    return { notes, noteText, noteFull, latestNote, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
   }
 
   return { context, sources, tsOf, dayStart, DAY };

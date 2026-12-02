@@ -30,11 +30,14 @@ const PNW_VIEW = (() => {
     <label class="range-n" id="rangeBox" hidden><input type="number" id="rangeDays" min="1" max="60" step="1" value="14" aria-label="時間軸天數"> 天</label>
     <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('rows')}<span class="t">精簡</span></button>
     <button class="bar-btn primary" type="button" id="btnFill" title="一鍵帶入：把 V/S、上一篇之後的新 Lab、影像、培養與病原檢驗、管路放進這篇 note 對應的地方。只填空的地方、只加不刪；V/S 那一段如果全是舊數值會換成新的。不會存檔。">${icon('insert')}帶入</button>
+    <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('rows')}<span class="t">展開</span></button>
+    <button class="bar-btn" type="button" id="btnTray" title="交班：把這位病人最新的 note 與目前資料收進交班匣，最後一次複製全部病人貼給 Codex">${icon('list')}<span class="t">交班</span><span class="cnt" id="trayN"></span></button>
     <span class="status" id="status" role="status" aria-live="polite"></span>
     <button class="bar-btn" type="button" id="btnList" aria-pressed="false" title="清單：顯示或隱藏 HIS 左邊的 note 清單">${icon('list')}<span class="t">清單</span></button>
     <button class="bar-btn" type="button" id="btnReload" title="重抓：重新抓這位病人的資料">${icon('reload')}<span class="t">重抓</span></button>
     <button class="bar-btn" type="button" id="btnHide" title="收起：收起工作畫面，回到 HIS 原本的版面">${icon('close')}<span class="t">收起</span></button>
   </div>
+  <div class="ctx" id="ctx" hidden></div>
   <section class="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
     <div class="tl-legend" id="tlLegend"></div>
     <div class="tl-plot" id="tlPlot"><svg id="tlSvg" role="img" aria-label="時間軸圖"></svg><div class="tl-read" id="tlRead" hidden></div></div>
@@ -1019,13 +1022,17 @@ const PNW_VIEW = (() => {
     /* ---------- 事件 ---------- */
     const dock = $('#dock');
     // 按插入鈕時不要把焦點從 HIS 的文字框搶走，游標才留在原位
-    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnFill')) e.preventDefault(); });
+    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnFill, .ctx button')) e.preventDefault(); });
     dock.addEventListener('click', (e) => {
       const t = e.target;
       const b = t.closest('[data-ins]');
       if (b) { const it = INS[+b.dataset.ins]; if (it) hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); return; }
       if (t.closest('#btnLabMerge')) { hooks.labMerge(); return; }
       if (t.closest('#btnFill')) { hooks.fillAll(); return; }
+      const cb = t.closest('[data-ctx]');
+      if (cb) { const it = CTX[+cb.dataset.ctx]; if (it) { if (it.act) it.act(); else hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); } return; }
+      if (t.closest('#btnFit')) { hooks.toggleFit(); return; }
+      if (t.closest('#btnTray')) { hooks.tray(); return; }
       const fo = t.closest('[data-focus]'); if (fo) { focusRow(fo.dataset.focus); return; }
       const rg = t.closest('[data-range]');
       if (rg) {
@@ -1158,8 +1165,38 @@ const PNW_VIEW = (() => {
       return { text: m.groups.map((g) => fmtGroup(g, idx, m)).filter(Boolean).join('\n'), days: idx.map((i) => m.cols[i].d).join('、') };
     }
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
-    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length }; };
-    return { debug, render, say, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
+    // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
+    const abxLineOf = (a) => (a.end != null ? `${a.name} ${md(a.start)}-${md(a.end)}` : `${a.name} ${md(a.start)}- (D${dayNo(a.start)})`);
+    function abxItems() {
+      const all = [...(M.abx || [])].sort((a, b) => a.start - b.start);
+      const live = all.filter((a) => a.end == null), ended = all.filter((a) => a.end != null && a.end > now() - 10 * DAY);
+      return { all: all.map(abxLineOf).join('\n'), items: [...live, ...ended].map((a) => ({ label: a.name + (a.end != null ? '（已停）' : ` D${dayNo(a.start)}`), text: abxLineOf(a) })) };
+    }
+    function medItems() {
+      const abxList = M.abx || [];
+      return ((M.meds && M.meds.today) || []).filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))))
+        .map((m) => ({ label: m.name, text: `${m.name} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim() }));
+    }
+    function ioText() {
+      const days = ((M.io && M.io.days) || []).slice(-4);
+      return days.map((d) => `I/O ${md(d.ms)}${d.partial ? ' (so far)' : ''}: ${Math.round(d.in)}/${Math.round(d.out)} (${d.net > 0 ? '+' : ''}${Math.round(d.net)})`).join('\n');
+    }
+    // 帶入列：model = { title, hint, items: [{ label, text | act, main }] }；null 就收起來
+    const CTX = [];
+    let ctxKey = '';
+    function showCtx(model) {
+      const box = $('#ctx');
+      const key = model ? JSON.stringify([model.title, model.hint, (model.items || []).map((it) => [it.label, typeof it.text === 'string' ? it.text : '', !!it.main])]) : '';
+      if (key === ctxKey) return;                     // 一樣的內容不要重畫（游標每動一下都會叫）
+      ctxKey = key;
+      CTX.length = 0;
+      if (!model) { box.hidden = true; box.innerHTML = ''; return; }
+      const btns = (model.items || []).map((it) => { CTX.push(it); return `<button type="button" class="${it.main ? 'main' : ''}" data-ctx="${CTX.length - 1}" title="${esc(it.tip || (it.act ? it.label : '插入到游標處：' + (typeof it.text === 'string' ? it.text : it.label)))}">${it.act ? '' : icon('insert')}${esc(it.label)}</button>`; }).join('');
+      box.innerHTML = `<b>${esc(model.title)}</b>${btns}${model.hint ? `<span class="hint">${esc(model.hint)}</span>` : ''}`;
+      box.hidden = false;
+    }
+    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();

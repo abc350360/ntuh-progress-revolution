@@ -2728,6 +2728,16 @@ const PNW_HIS = (() => {
     return m ? new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime() : NaN;
   };
   const dayStart = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
+  // HTML 轉成保留換行的文字（admission note 的 HTMLTable 用）：放在畫面外量 innerText
+  function htmlText(html) {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;left:-99999px;top:0;width:900px;white-space:normal';
+    box.innerHTML = String(html || '').replace(/<(script|style)[\s\S]*?<\/\1>/gi, '');
+    document.body.appendChild(box);
+    const t = box.innerText;
+    box.remove();
+    return t;
+  }
   const dec = (s) => [['A0010 0111', "'"], ['A0011 1100', '<'], ['A0011 1110', '>'], ['A0010 0110', '&'], ['A0101 1111', '_'], ['A0000 0000', ','], ['A0000 0001', '+']]
     .reduce((a, [e, r]) => a.split(e).join(r), String(s ?? ''));
 
@@ -2824,6 +2834,31 @@ const PNW_HIS = (() => {
       if (n.type === 'admission') return '';
       const c = await postJson(SVC + 'Notes.asmx/GetNoteContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, StrInDate: P.adm ? P.adm + ' 00:00' : '', HospCode: 'T0', EmpNo: '', Status: '' }), notetype: n.rawType });
       return [dec(c && c.Content), dec(c && c.BriefSummary)].filter((s) => s.trim()).join('\n\n').replace(/\r/g, '');
+    }
+    /** 整篇 note 的文字（交班用）：結構化 note 另外接上 PAP；admission note 是 HTML 表格，轉成文字。和 ntuh-progress-writer 的 batch.js 同一套查詢 */
+    const PAP_METHOD = { progress: 'GetProgressNotePAP', weekly: 'GetWeeklySummaryPAP', onservice: 'GetOnServicePAP', offservice: 'GetOffServicePAP' };
+    async function noteFull(n) {
+      if (n.type === 'admission') {
+        const c = await postJson(SVC + 'Notes.asmx/GetNoteTableContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, EmpNo: '', EmrDocCode: '', CompleteFlag: '' }), notetype: 'admission' });
+        return htmlText(dec(c && c.HTMLTable)).trim();
+      }
+      let text = await noteText(n);
+      const m = PAP_METHOD[n.type];
+      if (m) {
+        try {
+          const pap = await postJson(SVC + 'PAP.asmx/' + m, { jsonstring: JSON.stringify({ AccountNo: P.acct, SeqNo: n.seq, Version: n.ver }), notetype: n.rawType });
+          const lines = (Array.isArray(pap) ? pap : []).flatMap((r, i) => [
+            ...(r.Problem || []).map((x) => `#${i + 1} ${dec(x)}`), ...(r.Assessment || []).map((x) => `  A: ${dec(x)}`), ...(r.Plan || []).map((x) => `  P: ${dec(x)}`)]);
+          if (lines.length) text += '\n\n[PAP]\n' + lines.join('\n');
+        } catch (e) { text += '\n\n⚠ PAP 讀取失敗：' + ((e && e.message) || e); }
+      }
+      return text.replace(/\r/g, '').trim();
+    }
+    /** 最新一篇 progress 類 note（含 admission）：{ n, text }，沒有就 null */
+    async function latestNote() {
+      const list = await notes();
+      if (!list.length) return null;
+      return { n: list[0], text: await noteFull(list[0]) };
     }
 
     /* ---------- 生命徵象 ---------- */
@@ -3298,14 +3333,14 @@ const PNW_HIS = (() => {
       } finally { fr.remove(); }
     }));
 
-    return { notes, noteText, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
+    return { notes, noteText, noteFull, latestNote, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
   }
 
   return { context, sources, tsOf, dayStart, DAY };
 })();
 if (typeof window !== 'undefined') window.PNW_HIS = PNW_HIS;
 
-const PNW_CSS = ":host {\n  all: initial;\n  --shell: #0f3540; --shell-2: #1a4855; --shell-line: #2c5b68; --on-shell: #eef5f6; --on-shell-dim: #b3cbd0;\n  --ground: #e6ecec; --panel: #ffffff; --head: #f1f5f5; --line: #cfd9da; --line-soft: #e4eaeb;\n  --ink: #12282e; --ink-2: #41585f; --ink-3: #5a7078;\n  --accent: #0b6676; --accent-ink: #084c58; --accent-bg: #dceef1; --since: #eaf5f6;\n  --hi: #ad1f2d; --hi-bg: #fde6e8; --lo: #1a59a0; --lo-bg: #e1edfa;\n  --ok: #1c6f37; --ok-bg: #dff2e3; --warn: #7d5200; --warn-bg: #fbecc8; --mute-bg: #e9eeee;\n  --ui: \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"PingFang TC\", system-ui, sans-serif;\n  --ease: cubic-bezier(.16, 1, .3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\n* { scrollbar-width: thin; scrollbar-color: #b4c3c6 transparent; }\n::selection { background: #b9dfe6; color: var(--ink); }\nbutton, select { font: inherit; color: inherit; cursor: pointer; }\n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }\nh2, p, ul { margin: 0; padding: 0; }\nul { list-style: none; }\n.ic { width: 16px; height: 16px; flex: none; }\n\n.dock {\n  position: fixed; top: 0; right: 0; bottom: 0; width: var(--dock-w, 1220px); z-index: 2147483000;\n  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);\n  background: var(--ground); color: var(--ink); border-left: 1px solid #7f979c;\n  font: 13px/1.45 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-align: left;\n}\n.dock[hidden] { display: none; }\n.reopen {\n  position: fixed; right: 0; top: 40%; z-index: 2147483000; writing-mode: vertical-rl;\n  padding: 10px 5px; border: 0; border-radius: 6px 0 0 6px; background: var(--shell); color: var(--on-shell); font: 600 13px var(--ui); letter-spacing: .1em;\n}\n.reopen[hidden] { display: none; }\n\n/* 工具列 */\n.bar { display: flex; align-items: center; gap: 10px; height: 38px; min-width: 0; padding: 0 8px 0 12px; background: var(--shell); color: var(--on-shell); white-space: nowrap; }\n.bar > * { flex: none; }\n.bar :focus-visible { outline-color: #9fe0ea; }\n.bar b { font-size: 14px; font-weight: 650; }\n.bar .dim { color: var(--on-shell-dim); font-size: 12px; }\n.bar .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--on-shell-dim); font-size: 12.5px; }\n.bar .status.done { color: #c9f1c9; font-weight: 600; }\n.bar .status.warn { color: #ffd98a; font-weight: 600; }\n.bar select { height: 26px; max-width: 210px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font-size: 12.5px; padding: 0 4px; }\n.seg { display: flex; border: 1px solid var(--shell-line); border-radius: 5px; overflow: hidden; }\n.seg button { border: 0; background: none; color: var(--on-shell-dim); padding: 3px 9px; font-size: 12.5px; }\n.seg button + button { border-left: 1px solid var(--shell-line); }\n.seg button:hover { color: var(--on-shell); background: var(--shell-2); }\n.seg button[aria-pressed=\"true\"] { background: var(--on-shell); color: var(--shell); font-weight: 600; }\n.bar-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--shell-line); border-radius: 5px; background: none; color: var(--on-shell); font-size: 12.5px; }\n.bar-btn:hover { background: var(--shell-2); }\n.bar-btn[aria-pressed=\"true\"] { background: var(--shell-2); border-color: #5d8d99; }\n\n/* 時間軸 */\n.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }\n.tl-legend { background: var(--head); border-right: 1px solid var(--line); }\n.tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }\n.tl-leg:first-child { border-top: 0; }\n.tl-leg .n { width: 38px; color: var(--ink-2); font-size: 12px; flex: none; }\n.tl-leg .v { font-size: 14px; font-weight: 650; }\n.tl-leg .v.hi { color: var(--hi); }\n.tl-leg .v.lo { color: var(--lo); }\n.tl-leg .s { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.abx { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding-top: 2px; }\n.tl-leg.abx div { display: flex; gap: 8px; height: 17px; align-items: center; font-size: 12px; overflow: hidden; }\n.tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }\n.tl-leg .ib { margin-left: auto; }\n.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }\n.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }\n.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .v small { font-size: 12px; font-weight: 600; }\n/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */\n.tl-leg .v.sv1 { color: #8a6200; }\n.tl-leg .v.sv2 { color: #b34a00; }\n.tl-leg .v.sv3 { color: var(--hi); }\n.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }\n.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }\n.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }\n.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }\n.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }\n.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }\n.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }\n.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }\n.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }\n.tl-plot { position: relative; min-width: 0; }\n#tlSvg { display: block; width: 100%; }\n#tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }\n.tl-since { fill: var(--since); }\n.tl-sep { stroke: var(--line-soft); }\n.tl-day { stroke: var(--line); }\n.tl-tick { stroke: var(--line-soft); }\n.tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }\n.tl-z.z1 { fill: #f2c94c; opacity: .2; }\n.tl-z.z2 { fill: #f2994a; opacity: .22; }\n.tl-z.z3 { fill: #eb5757; opacity: .18; }\n.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }\n.tl-bprib { fill: #6f8f98; opacity: .22; }\n.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }\n.tl-news.n0 { fill: #dfe7e8; }\n.tl-news.n1 { fill: #f7d774; }\n.tl-news.n2 { fill: #f08a3c; }\n.tl-news.n3 { fill: #c4232f; }\n#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }\n#tlSvg text.news.n2 { fill: #3a1600; }\n#tlSvg text.news.n3 { fill: #fff; }\n.tl-o2.o0 { fill: #c9d4d6; }\n.tl-o2.o1 { fill: #cfe6ee; }\n.tl-o2.o2 { fill: #9fd0df; }\n.tl-o2.o3 { fill: #f6b37a; }\n.tl-o2.o4 { fill: #e0606b; }\n.tl-o2.ox { fill: #e3e3e3; }\n.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }\n.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }\n.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }\n.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }\n.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }\n.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }\n#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }\n#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }\n#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }\n.tl-gut { fill: var(--head); }\n#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }\n#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }\n#tlSvg text.lo { fill: var(--lo); font-weight: 650; }\n.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }\n.tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }\n.tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }\n.tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }\n.tl-dot.t { stroke: #7a4a16; }\n.tl-dot.hi { fill: var(--hi); stroke: var(--hi); }\n.tl-dot.lo { fill: var(--lo); stroke: var(--lo); }\n.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }\n.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }\n.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }\n.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }\n.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }\n#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }\n#tlSvg text.s2 { fill: #a54100; font-weight: 700; }\n#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }\n.tl-in { fill: #7fb9c4; }\n.tl-out { fill: #53666d; }\n#tlSvg text.net { fill: var(--ink); font-weight: 600; }\n#tlSvg text.net.neg { fill: var(--lo); }\n#tlSvg text.val { fill: var(--ink); }\n#tlSvg text.hi { fill: var(--hi); font-weight: 650; }\n.tl-abx { fill: var(--accent); }\n.tl-abx.ended { fill: #9aaeb3; }\n.tl-abx.alt { fill: #5b4a9c; }\n#tlSvg text.abx { fill: #fff; font-weight: 600; }\n.tl-cx { cursor: pointer; }\n.tl-cx path { stroke-width: 1.4; }\n.tl-cx.grown path { fill: var(--hi); stroke: var(--hi); }\n.tl-cx.pending path { fill: var(--warn-bg); stroke: var(--warn); }\n.tl-cx.ng path { fill: var(--mute-bg); stroke: var(--ink-3); }\n#tlSvg tspan.grown { fill: var(--hi); font-weight: 650; }\n#tlSvg tspan.pending { fill: var(--warn); font-weight: 600; }\n#tlSvg tspan.ng { fill: var(--ink-3); }\n#tlSvg text.since { fill: var(--accent-ink); font-weight: 600; }\n.tl-cross { stroke: var(--ink); stroke-width: 1; opacity: .55; pointer-events: none; }\n.tl-dayhi { fill: var(--accent); opacity: .12; pointer-events: none; }\n.tl-read { position: absolute; top: 6px; z-index: 5; pointer-events: none; min-width: 168px; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: #f0f6f7; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px -4px rgba(9, 32, 38, .45); }\n.tl-read[hidden] { display: none; }\n.tl-read b { font-weight: 600; }\n.tl-read .k { color: #a9c2c7; display: inline-block; width: 42px; }\n.tl-read .hot { color: #ffb3ba; font-weight: 650; }\n.tl-read hr { border: 0; border-top: 1px solid #36525a; margin: 4px 0; }\n\n/* 參考區 */\n.ref { display: grid; grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr) minmax(0, 1fr); gap: 8px; padding: 8px; min-height: 0; }\n.col { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow-y: auto; overflow-x: hidden; }\n.sec + .sec { border-top: 1px solid var(--line); }\n.sec-h { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 10px; background: var(--head); border-bottom: 1px solid var(--line); }\n.sec-h h2 { font-size: 13px; font-weight: 650; }\n.sec-h .meta { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sec-h .sp { flex: 1; }\n.note { padding: 8px 10px; color: var(--ink-3); font-size: 12.5px; }\n.note.err { color: var(--hi); }\n.ib { display: inline-grid; place-items: center; width: 24px; height: 20px; flex: none; border: 0; border-radius: 4px; background: none; color: #8498a0; padding: 0; }\n.ib:hover, .ib:focus-visible { background: var(--accent-bg); color: var(--accent-ink); }\n.ib-text { width: auto; display: inline-flex; gap: 4px; padding: 0 7px 0 4px; height: 22px; color: var(--accent-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }\n.row { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 2px 10px; min-height: 23px; border-top: 1px solid var(--line-soft); }\n.row:first-child { border-top: 0; }\n.row:hover { background: #f6f9f9; }\n.row .ib { align-self: center; }\n.row .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.row .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; }\n.row .dose { color: var(--ink-2); font-size: 12px; }\n.grp { padding: 4px 10px 1px; font-size: 12px; color: var(--ink-3); background: #fafcfc; border-top: 1px solid var(--line-soft); }\n.tag { flex: none; min-width: 34px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 12px; font-weight: 600; background: var(--mute-bg); color: var(--ink-2); white-space: nowrap; }\n.tag.new { background: var(--ok-bg); color: var(--ok); }\n.tag.stop { background: var(--hi-bg); color: var(--hi); }\n.tag.edit, .tag.pending { background: var(--warn-bg); color: var(--warn); }\n.tag.prn, .tag.send { background: var(--lo-bg); color: var(--lo); }\n.tag.rep { background: var(--accent-bg); color: var(--accent-ink); }\n.tag.day { background: var(--accent); color: #fff; min-width: 0; }\n.tag.grown { background: var(--hi-bg); color: var(--hi); }\n.dot-new { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 2px; }\n.flash-row { animation: rowflash 1.6s var(--ease); }\n@keyframes rowflash { from { background: #bfe3ea; } to { background: transparent; } }\n\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; font: inherit; color: inherit; }\nth { font-weight: 500; }\ntd, th { padding: 0 4px; height: 21px; text-align: right; white-space: nowrap; overflow: hidden; }\ntd:first-child, th:first-child { text-align: left; padding-left: 10px; text-overflow: ellipsis; }\nthead th { position: sticky; z-index: 2; background: var(--panel); color: var(--ink-2); font-size: 12px; }\nthead tr:last-child th { border-bottom: 1px solid var(--line); }\n.since { background: var(--since); }\nthead th.since { background: var(--since); color: var(--accent-ink); font-weight: 650; }\ntbody tr { border-top: 1px solid var(--line-soft); }\n.nil { color: #a9b8bc; }\n\n.io td, .io th { height: 22px; }\n.io thead th { top: 30px; }\n.io .tot td { font-weight: 650; }\n.io .part td:first-child { padding-left: 22px; color: var(--ink-2); }\n.io .part td { color: var(--ink-2); font-size: 12px; }\n.io .net td { border-top: 1px solid var(--line); font-weight: 650; }\n.io .neg { color: var(--lo); }\n.io small { color: var(--ink-3); font-size: 11px; font-weight: 400; }\n\n.lab-tools { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--line-soft); }\n.lab-tools .meta { color: var(--ink-3); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font-size: 12px; }\n.btn:hover { border-color: #9fb3b7; background: var(--head); }\n.btn[aria-pressed=\"true\"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }\n.lab thead th { top: 30px; }\n.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }\n.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }\n.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }\n.lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }\n.lab .g td:last-child { text-align: right; padding: 0 1px; }\n.lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }\n.lab .k:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }\n.lab .k:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.lab .k small { color: var(--ink-3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.lab td.v { color: var(--ink-2); padding: 0 2px; }\n.lab td.v.last { color: var(--ink); font-weight: 650; }\n.lab td:last-child, .lab th:last-child { padding: 0 1px; }\n.lab .c { display: inline-block; padding: 0 4px; border-radius: 3px; line-height: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }\n.lab .c.hi { background: var(--hi-bg); color: var(--hi); font-weight: 650; }\n.lab .c.lo { background: var(--lo-bg); color: var(--lo); font-weight: 650; }\n.lab sup { font-size: 9px; color: var(--ink-3); margin-left: 1px; }\n.lab .d { color: var(--ink-3); font-size: 12px; }\n.lab tr.hide { display: none; }\n.lab tr.open { background: #f6f9f9; }\n.lab tr.trend td { padding: 0; height: auto; background: #f6f9f9; text-align: left; }\n.lab tr.trend svg { display: block; width: 100%; height: 66px; }\n.lab tr.trend text { font-size: 11px; fill: var(--ink-2); font-family: var(--ui); }\n.lab .band { fill: #dfeaeb; }\n.lab .ln { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }\n.lab .pt { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }\n.lab .pt.hi { fill: var(--hi); stroke: var(--hi); }\n.lab .pt.lo { fill: var(--lo); stroke: var(--lo); }\n\n.cover { padding: 6px 10px 7px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 4px; }\n.cover div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }\n.cover b { font-weight: 650; }\n.cover .sub { color: var(--ink-3); font-size: 12px; }\n.days td, .days th { height: 20px; font-size: 12px; }\n.days thead th { top: 30px; }\n.days td:nth-child(2), .days th:nth-child(2) { text-align: left; text-overflow: ellipsis; }\n.days tr.g1 td { background: #fdf1f2; }\n.daybtn, .linkbtn { all: unset; cursor: pointer; color: var(--accent-ink); font: inherit; font-size: 12px; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }\n.daybtn:focus-visible, .linkbtn:focus-visible { outline: 2px solid var(--accent); }\n.days .n-g { color: var(--hi); font-weight: 650; }\n.days .n-p { color: var(--warn); font-weight: 650; }\n.sub-h { padding: 5px 10px 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); border-top: 1px solid var(--line); background: #fafcfc; display: flex; gap: 6px; align-items: baseline; }\n.sub-h span { font-weight: 400; color: var(--ink-3); }\n.org { font-weight: 650; color: var(--hi); }\n.stain { display: block; }\n.abg thead th { position: static; height: auto; vertical-align: bottom; padding: 3px 4px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }\n.abg thead th small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 400; }\n.abg td { height: 22px; }\n.abg .mic { color: var(--ink-3); font-size: 12px; display: inline-block; min-width: 34px; }\n.abg .sir { display: inline-block; width: 20px; text-align: center; border-radius: 3px; font-weight: 700; font-size: 12px; line-height: 17px; }\n.abg .S { background: var(--ok-bg); color: var(--ok); }\n.abg .I, .abg .SDD { background: var(--warn-bg); color: var(--warn); }\n.abg .R { background: var(--hi-bg); color: var(--hi); }\n.abg tr.using td { background: var(--since); }\n.abg tr.using td:first-child { font-weight: 650; color: var(--accent-ink); }\n.rep .imp { color: var(--ink); }\n.rep .full { padding: 4px 30px 8px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: #f6f9f9; border-top: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }\n.rep .full[hidden] { display: none; }\n.rep .toggle { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; font: inherit; }\n.rep .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.rep .toggle .imp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.nurse .row { align-items: flex-start; }\n.nurse .sub { width: 76px; flex: none; padding-top: 1px; }\n[hidden] { display: none !important; }\n\n.dock.narrow .ref { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); overflow-y: auto; align-content: start; }\n.dock.narrow .col { overflow: visible; }\n.dock.narrow .col3 { grid-column: 1 / -1; }\n.dock.narrow .sec-h, .dock.narrow thead th { position: static; }\n@media (prefers-reduced-motion: reduce) { .flash-row { animation: none; } }\n\n/* 區塊收合、Lab 項目編輯、護理交班 */\n.fold { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); flex: none; }\n.fold:hover { background: var(--line-soft); color: var(--ink); }\n.fold:focus-visible { outline: 2px solid var(--accent); }\n.fold .ic { width: 14px; height: 14px; transition: transform .12s; }\n.sec.folded .fold .ic { transform: rotate(-90deg); }\n.sec.folded .sec-b { display: none; }\n.sec.folded .sec-h { border-bottom: 0; }\n.lab td:first-child:has(.labck) { display: flex; align-items: center; }\n.labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }\n.lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }\n.handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }\n/* 窄版：兩欄依內容長高，整個參考區一起捲（不然矮螢幕會把欄壓扁、互相蓋住） */\n.dock.narrow .ref { grid-auto-rows: max-content; }\n.dock.narrow .col { min-height: max-content; }\n@media (prefers-reduced-motion: reduce) { .fold .ic { transition: none; } }\n/* 窄版的工具列放不下狀態訊息：訊息自己佔第二行，按鈕可以換行 */\n.dock.narrow .bar { flex-wrap: wrap; height: auto; min-height: 38px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }\n.dock.narrow .bar .status { order: 9; flex: 0 0 100%; }\n.dock.narrow .bar .status:empty { display: none; }\n.dock.narrow #barWho, .dock.narrow .bar label:not(.range-n) { display: none; }\n.dock.narrow .bar select { max-width: 128px; }\n.dock.narrow .bar { column-gap: 6px; }\n/* 自訂天數（時間軸、Lab）、選取的時間點、Lab 翻頁 */\n.range-n { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; }\n.range-n[hidden] { display: none; }\n.range-n input { width: 44px; height: 24px; padding: 0 2px 0 5px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font: inherit; font-variant-numeric: tabular-nums; }\n.lab-n { color: var(--ink-2); }\n.lab-n input { height: 22px; border-color: var(--line); background: var(--panel); color: var(--ink); }\n.range-n input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.pager { display: inline-flex; gap: 2px; }\n.pager .btn { padding: 0 7px; font-size: 14px; line-height: 20px; }\n.btn:disabled { opacity: .4; cursor: default; }\n.tl-pin { stroke: var(--accent); stroke-width: 1.5; }\n.tl-plot { cursor: crosshair; }\n.tl-leg.pinned .v { color: var(--accent-ink); }\n.tl-leg.pinned .v.hi { color: var(--hi); }\n.tl-leg.pinned .v.lo { color: var(--lo); }\n.tl-leg.pinned .v.sv1 { color: #8a6200; }\n.tl-leg.pinned .v.sv2 { color: #b34a00; }\n.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }\n.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }\n.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }\n.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }\n.tl-leg.pinned .v.nv.n3 { color: #fff; }\n.tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }\n.lab-tools { flex-wrap: wrap; row-gap: 4px; }\n.tl-leg.axis .lim { color: var(--warn); }\n\n/* 一鍵帶入：工具列上唯一的主要動作 */\n.bar-btn.primary { background: #e6f4f6; border-color: #e6f4f6; color: #0b3c46; font-weight: 650; }\n.bar-btn.primary:hover { background: #fff; border-color: #fff; }\n/* 窄版：其餘按鈕只留圖示（title 有說明），把位置讓給「帶入」與天數輸入框 */\n.dock.narrow .bar-btn .t { display: none; }\n.dock.narrow .bar-btn { padding: 0 7px; }\n.dock.narrow .bar-btn.primary { padding: 0 9px; }\n/* 窄版的狀態訊息自己一行：一鍵帶入的結果比較長，讓它最多排兩行 */\n.dock.narrow .bar .status { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }\n\n/* 隔離：床號旁邊，要一眼看得到 */\n.iso { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 7px; border-radius: 5px; background: #8a2330; color: #fff; font-size: 12px; white-space: nowrap; }\n.iso[hidden] { display: none; }\n.iso b { font-size: 12.5px; font-weight: 650; padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, .18); line-height: 19px; }\n";
+const PNW_CSS = ":host {\n  all: initial;\n  --shell: #0f3540; --shell-2: #1a4855; --shell-line: #2c5b68; --on-shell: #eef5f6; --on-shell-dim: #b3cbd0;\n  --ground: #e6ecec; --panel: #ffffff; --head: #f1f5f5; --line: #cfd9da; --line-soft: #e4eaeb;\n  --ink: #12282e; --ink-2: #41585f; --ink-3: #5a7078;\n  --accent: #0b6676; --accent-ink: #084c58; --accent-bg: #dceef1; --since: #eaf5f6;\n  --hi: #ad1f2d; --hi-bg: #fde6e8; --lo: #1a59a0; --lo-bg: #e1edfa;\n  --ok: #1c6f37; --ok-bg: #dff2e3; --warn: #7d5200; --warn-bg: #fbecc8; --mute-bg: #e9eeee;\n  --ui: \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"PingFang TC\", system-ui, sans-serif;\n  --ease: cubic-bezier(.16, 1, .3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\n* { scrollbar-width: thin; scrollbar-color: #b4c3c6 transparent; }\n::selection { background: #b9dfe6; color: var(--ink); }\nbutton, select { font: inherit; color: inherit; cursor: pointer; }\n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }\nh2, p, ul { margin: 0; padding: 0; }\nul { list-style: none; }\n.ic { width: 16px; height: 16px; flex: none; }\n\n.dock {\n  position: fixed; top: 0; right: 0; bottom: 0; width: var(--dock-w, 1220px); z-index: 2147483000;\n  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr);\n  background: var(--ground); color: var(--ink); border-left: 1px solid #7f979c;\n  font: 13px/1.45 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-align: left;\n}\n.dock[hidden] { display: none; }\n.reopen {\n  position: fixed; right: 0; top: 40%; z-index: 2147483000; writing-mode: vertical-rl;\n  padding: 10px 5px; border: 0; border-radius: 6px 0 0 6px; background: var(--shell); color: var(--on-shell); font: 600 13px var(--ui); letter-spacing: .1em;\n}\n.reopen[hidden] { display: none; }\n\n/* 工具列 */\n.bar { display: flex; align-items: center; gap: 10px; height: 38px; min-width: 0; padding: 0 8px 0 12px; background: var(--shell); color: var(--on-shell); white-space: nowrap; }\n.bar > * { flex: none; }\n.bar :focus-visible { outline-color: #9fe0ea; }\n.bar b { font-size: 14px; font-weight: 650; }\n.bar .dim { color: var(--on-shell-dim); font-size: 12px; }\n.bar .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--on-shell-dim); font-size: 12.5px; }\n.bar .status.done { color: #c9f1c9; font-weight: 600; }\n.bar .status.warn { color: #ffd98a; font-weight: 600; }\n.bar select { height: 26px; max-width: 210px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font-size: 12.5px; padding: 0 4px; }\n.seg { display: flex; border: 1px solid var(--shell-line); border-radius: 5px; overflow: hidden; }\n.seg button { border: 0; background: none; color: var(--on-shell-dim); padding: 3px 9px; font-size: 12.5px; }\n.seg button + button { border-left: 1px solid var(--shell-line); }\n.seg button:hover { color: var(--on-shell); background: var(--shell-2); }\n.seg button[aria-pressed=\"true\"] { background: var(--on-shell); color: var(--shell); font-weight: 600; }\n.bar-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--shell-line); border-radius: 5px; background: none; color: var(--on-shell); font-size: 12.5px; }\n.bar-btn:hover { background: var(--shell-2); }\n.bar-btn[aria-pressed=\"true\"] { background: var(--shell-2); border-color: #5d8d99; }\n\n/* 時間軸 */\n.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }\n.tl-legend { background: var(--head); border-right: 1px solid var(--line); }\n.tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }\n.tl-leg:first-child { border-top: 0; }\n.tl-leg .n { width: 38px; color: var(--ink-2); font-size: 12px; flex: none; }\n.tl-leg .v { font-size: 14px; font-weight: 650; }\n.tl-leg .v.hi { color: var(--hi); }\n.tl-leg .v.lo { color: var(--lo); }\n.tl-leg .s { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.abx { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding-top: 2px; }\n.tl-leg.abx div { display: flex; gap: 8px; height: 17px; align-items: center; font-size: 12px; overflow: hidden; }\n.tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }\n.tl-leg .ib { margin-left: auto; }\n.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }\n.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }\n.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .v small { font-size: 12px; font-weight: 600; }\n/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */\n.tl-leg .v.sv1 { color: #8a6200; }\n.tl-leg .v.sv2 { color: #b34a00; }\n.tl-leg .v.sv3 { color: var(--hi); }\n.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }\n.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }\n.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }\n.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }\n.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }\n.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }\n.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }\n.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }\n.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }\n.tl-plot { position: relative; min-width: 0; }\n#tlSvg { display: block; width: 100%; }\n#tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }\n.tl-since { fill: var(--since); }\n.tl-sep { stroke: var(--line-soft); }\n.tl-day { stroke: var(--line); }\n.tl-tick { stroke: var(--line-soft); }\n.tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }\n.tl-z.z1 { fill: #f2c94c; opacity: .2; }\n.tl-z.z2 { fill: #f2994a; opacity: .22; }\n.tl-z.z3 { fill: #eb5757; opacity: .18; }\n.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }\n.tl-bprib { fill: #6f8f98; opacity: .22; }\n.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }\n.tl-news.n0 { fill: #dfe7e8; }\n.tl-news.n1 { fill: #f7d774; }\n.tl-news.n2 { fill: #f08a3c; }\n.tl-news.n3 { fill: #c4232f; }\n#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }\n#tlSvg text.news.n2 { fill: #3a1600; }\n#tlSvg text.news.n3 { fill: #fff; }\n.tl-o2.o0 { fill: #c9d4d6; }\n.tl-o2.o1 { fill: #cfe6ee; }\n.tl-o2.o2 { fill: #9fd0df; }\n.tl-o2.o3 { fill: #f6b37a; }\n.tl-o2.o4 { fill: #e0606b; }\n.tl-o2.ox { fill: #e3e3e3; }\n.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }\n.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }\n.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }\n.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }\n.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }\n.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }\n#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }\n#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }\n#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }\n.tl-gut { fill: var(--head); }\n#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }\n#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }\n#tlSvg text.lo { fill: var(--lo); font-weight: 650; }\n.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }\n.tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }\n.tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }\n.tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }\n.tl-dot.t { stroke: #7a4a16; }\n.tl-dot.hi { fill: var(--hi); stroke: var(--hi); }\n.tl-dot.lo { fill: var(--lo); stroke: var(--lo); }\n.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }\n.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }\n.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }\n.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }\n.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }\n#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }\n#tlSvg text.s2 { fill: #a54100; font-weight: 700; }\n#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }\n.tl-in { fill: #7fb9c4; }\n.tl-out { fill: #53666d; }\n#tlSvg text.net { fill: var(--ink); font-weight: 600; }\n#tlSvg text.net.neg { fill: var(--lo); }\n#tlSvg text.val { fill: var(--ink); }\n#tlSvg text.hi { fill: var(--hi); font-weight: 650; }\n.tl-abx { fill: var(--accent); }\n.tl-abx.ended { fill: #9aaeb3; }\n.tl-abx.alt { fill: #5b4a9c; }\n#tlSvg text.abx { fill: #fff; font-weight: 600; }\n.tl-cx { cursor: pointer; }\n.tl-cx path { stroke-width: 1.4; }\n.tl-cx.grown path { fill: var(--hi); stroke: var(--hi); }\n.tl-cx.pending path { fill: var(--warn-bg); stroke: var(--warn); }\n.tl-cx.ng path { fill: var(--mute-bg); stroke: var(--ink-3); }\n#tlSvg tspan.grown { fill: var(--hi); font-weight: 650; }\n#tlSvg tspan.pending { fill: var(--warn); font-weight: 600; }\n#tlSvg tspan.ng { fill: var(--ink-3); }\n#tlSvg text.since { fill: var(--accent-ink); font-weight: 600; }\n.tl-cross { stroke: var(--ink); stroke-width: 1; opacity: .55; pointer-events: none; }\n.tl-dayhi { fill: var(--accent); opacity: .12; pointer-events: none; }\n.tl-read { position: absolute; top: 6px; z-index: 5; pointer-events: none; min-width: 168px; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: #f0f6f7; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px -4px rgba(9, 32, 38, .45); }\n.tl-read[hidden] { display: none; }\n.tl-read b { font-weight: 600; }\n.tl-read .k { color: #a9c2c7; display: inline-block; width: 42px; }\n.tl-read .hot { color: #ffb3ba; font-weight: 650; }\n.tl-read hr { border: 0; border-top: 1px solid #36525a; margin: 4px 0; }\n\n/* 參考區 */\n.ref { display: grid; grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr) minmax(0, 1fr); gap: 8px; padding: 8px; min-height: 0; }\n.col { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow-y: auto; overflow-x: hidden; }\n.sec + .sec { border-top: 1px solid var(--line); }\n.sec-h { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 10px; background: var(--head); border-bottom: 1px solid var(--line); }\n.sec-h h2 { font-size: 13px; font-weight: 650; }\n.sec-h .meta { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sec-h .sp { flex: 1; }\n.note { padding: 8px 10px; color: var(--ink-3); font-size: 12.5px; }\n.note.err { color: var(--hi); }\n.ib { display: inline-grid; place-items: center; width: 24px; height: 20px; flex: none; border: 0; border-radius: 4px; background: none; color: #8498a0; padding: 0; }\n.ib:hover, .ib:focus-visible { background: var(--accent-bg); color: var(--accent-ink); }\n.ib-text { width: auto; display: inline-flex; gap: 4px; padding: 0 7px 0 4px; height: 22px; color: var(--accent-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }\n.row { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 2px 10px; min-height: 23px; border-top: 1px solid var(--line-soft); }\n.row:first-child { border-top: 0; }\n.row:hover { background: #f6f9f9; }\n.row .ib { align-self: center; }\n.row .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.row .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; }\n.row .dose { color: var(--ink-2); font-size: 12px; }\n.grp { padding: 4px 10px 1px; font-size: 12px; color: var(--ink-3); background: #fafcfc; border-top: 1px solid var(--line-soft); }\n.tag { flex: none; min-width: 34px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 12px; font-weight: 600; background: var(--mute-bg); color: var(--ink-2); white-space: nowrap; }\n.tag.new { background: var(--ok-bg); color: var(--ok); }\n.tag.stop { background: var(--hi-bg); color: var(--hi); }\n.tag.edit, .tag.pending { background: var(--warn-bg); color: var(--warn); }\n.tag.prn, .tag.send { background: var(--lo-bg); color: var(--lo); }\n.tag.rep { background: var(--accent-bg); color: var(--accent-ink); }\n.tag.day { background: var(--accent); color: #fff; min-width: 0; }\n.tag.grown { background: var(--hi-bg); color: var(--hi); }\n.dot-new { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 2px; }\n.flash-row { animation: rowflash 1.6s var(--ease); }\n@keyframes rowflash { from { background: #bfe3ea; } to { background: transparent; } }\n\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; font: inherit; color: inherit; }\nth { font-weight: 500; }\ntd, th { padding: 0 4px; height: 21px; text-align: right; white-space: nowrap; overflow: hidden; }\ntd:first-child, th:first-child { text-align: left; padding-left: 10px; text-overflow: ellipsis; }\nthead th { position: sticky; z-index: 2; background: var(--panel); color: var(--ink-2); font-size: 12px; }\nthead tr:last-child th { border-bottom: 1px solid var(--line); }\n.since { background: var(--since); }\nthead th.since { background: var(--since); color: var(--accent-ink); font-weight: 650; }\ntbody tr { border-top: 1px solid var(--line-soft); }\n.nil { color: #a9b8bc; }\n\n.io td, .io th { height: 22px; }\n.io thead th { top: 30px; }\n.io .tot td { font-weight: 650; }\n.io .part td:first-child { padding-left: 22px; color: var(--ink-2); }\n.io .part td { color: var(--ink-2); font-size: 12px; }\n.io .net td { border-top: 1px solid var(--line); font-weight: 650; }\n.io .neg { color: var(--lo); }\n.io small { color: var(--ink-3); font-size: 11px; font-weight: 400; }\n\n.lab-tools { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--line-soft); }\n.lab-tools .meta { color: var(--ink-3); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font-size: 12px; }\n.btn:hover { border-color: #9fb3b7; background: var(--head); }\n.btn[aria-pressed=\"true\"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }\n.lab thead th { top: 30px; }\n.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }\n.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }\n.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }\n.lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }\n.lab .g td:last-child { text-align: right; padding: 0 1px; }\n.lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }\n.lab .k:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }\n.lab .k:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.lab .k small { color: var(--ink-3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.lab td.v { color: var(--ink-2); padding: 0 2px; }\n.lab td.v.last { color: var(--ink); font-weight: 650; }\n.lab td:last-child, .lab th:last-child { padding: 0 1px; }\n.lab .c { display: inline-block; padding: 0 4px; border-radius: 3px; line-height: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }\n.lab .c.hi { background: var(--hi-bg); color: var(--hi); font-weight: 650; }\n.lab .c.lo { background: var(--lo-bg); color: var(--lo); font-weight: 650; }\n.lab sup { font-size: 9px; color: var(--ink-3); margin-left: 1px; }\n.lab .d { color: var(--ink-3); font-size: 12px; }\n.lab tr.hide { display: none; }\n.lab tr.open { background: #f6f9f9; }\n.lab tr.trend td { padding: 0; height: auto; background: #f6f9f9; text-align: left; }\n.lab tr.trend svg { display: block; width: 100%; height: 66px; }\n.lab tr.trend text { font-size: 11px; fill: var(--ink-2); font-family: var(--ui); }\n.lab .band { fill: #dfeaeb; }\n.lab .ln { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }\n.lab .pt { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }\n.lab .pt.hi { fill: var(--hi); stroke: var(--hi); }\n.lab .pt.lo { fill: var(--lo); stroke: var(--lo); }\n\n.cover { padding: 6px 10px 7px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 4px; }\n.cover div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }\n.cover b { font-weight: 650; }\n.cover .sub { color: var(--ink-3); font-size: 12px; }\n.days td, .days th { height: 20px; font-size: 12px; }\n.days thead th { top: 30px; }\n.days td:nth-child(2), .days th:nth-child(2) { text-align: left; text-overflow: ellipsis; }\n.days tr.g1 td { background: #fdf1f2; }\n.daybtn, .linkbtn { all: unset; cursor: pointer; color: var(--accent-ink); font: inherit; font-size: 12px; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }\n.daybtn:focus-visible, .linkbtn:focus-visible { outline: 2px solid var(--accent); }\n.days .n-g { color: var(--hi); font-weight: 650; }\n.days .n-p { color: var(--warn); font-weight: 650; }\n.sub-h { padding: 5px 10px 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); border-top: 1px solid var(--line); background: #fafcfc; display: flex; gap: 6px; align-items: baseline; }\n.sub-h span { font-weight: 400; color: var(--ink-3); }\n.org { font-weight: 650; color: var(--hi); }\n.stain { display: block; }\n.abg thead th { position: static; height: auto; vertical-align: bottom; padding: 3px 4px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }\n.abg thead th small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 400; }\n.abg td { height: 22px; }\n.abg .mic { color: var(--ink-3); font-size: 12px; display: inline-block; min-width: 34px; }\n.abg .sir { display: inline-block; width: 20px; text-align: center; border-radius: 3px; font-weight: 700; font-size: 12px; line-height: 17px; }\n.abg .S { background: var(--ok-bg); color: var(--ok); }\n.abg .I, .abg .SDD { background: var(--warn-bg); color: var(--warn); }\n.abg .R { background: var(--hi-bg); color: var(--hi); }\n.abg tr.using td { background: var(--since); }\n.abg tr.using td:first-child { font-weight: 650; color: var(--accent-ink); }\n.rep .imp { color: var(--ink); }\n.rep .full { padding: 4px 30px 8px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: #f6f9f9; border-top: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }\n.rep .full[hidden] { display: none; }\n.rep .toggle { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; font: inherit; }\n.rep .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.rep .toggle .imp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.nurse .row { align-items: flex-start; }\n.nurse .sub { width: 76px; flex: none; padding-top: 1px; }\n[hidden] { display: none !important; }\n\n.dock.narrow .ref { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); overflow-y: auto; align-content: start; }\n.dock.narrow .col { overflow: visible; }\n.dock.narrow .col3 { grid-column: 1 / -1; }\n.dock.narrow .sec-h, .dock.narrow thead th { position: static; }\n@media (prefers-reduced-motion: reduce) { .flash-row { animation: none; } }\n\n/* 區塊收合、Lab 項目編輯、護理交班 */\n.fold { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); flex: none; }\n.fold:hover { background: var(--line-soft); color: var(--ink); }\n.fold:focus-visible { outline: 2px solid var(--accent); }\n.fold .ic { width: 14px; height: 14px; transition: transform .12s; }\n.sec.folded .fold .ic { transform: rotate(-90deg); }\n.sec.folded .sec-b { display: none; }\n.sec.folded .sec-h { border-bottom: 0; }\n.lab td:first-child:has(.labck) { display: flex; align-items: center; }\n.labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }\n.lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }\n.handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }\n/* 窄版：兩欄依內容長高，整個參考區一起捲（不然矮螢幕會把欄壓扁、互相蓋住） */\n.dock.narrow .ref { grid-auto-rows: max-content; }\n.dock.narrow .col { min-height: max-content; }\n@media (prefers-reduced-motion: reduce) { .fold .ic { transition: none; } }\n/* 窄版的工具列放不下狀態訊息：訊息自己佔第二行，按鈕可以換行 */\n.dock.narrow .bar { flex-wrap: wrap; height: auto; min-height: 38px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }\n.dock.narrow .bar .status { order: 9; flex: 0 0 100%; }\n.dock.narrow .bar .status:empty { display: none; }\n.dock.narrow #barWho, .dock.narrow .bar label:not(.range-n) { display: none; }\n.dock.narrow .bar select { max-width: 128px; }\n.dock.narrow .bar { column-gap: 6px; }\n/* 自訂天數（時間軸、Lab）、選取的時間點、Lab 翻頁 */\n.range-n { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; }\n.range-n[hidden] { display: none; }\n.range-n input { width: 44px; height: 24px; padding: 0 2px 0 5px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font: inherit; font-variant-numeric: tabular-nums; }\n.lab-n { color: var(--ink-2); }\n.lab-n input { height: 22px; border-color: var(--line); background: var(--panel); color: var(--ink); }\n.range-n input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.pager { display: inline-flex; gap: 2px; }\n.pager .btn { padding: 0 7px; font-size: 14px; line-height: 20px; }\n.btn:disabled { opacity: .4; cursor: default; }\n.tl-pin { stroke: var(--accent); stroke-width: 1.5; }\n.tl-plot { cursor: crosshair; }\n.tl-leg.pinned .v { color: var(--accent-ink); }\n.tl-leg.pinned .v.hi { color: var(--hi); }\n.tl-leg.pinned .v.lo { color: var(--lo); }\n.tl-leg.pinned .v.sv1 { color: #8a6200; }\n.tl-leg.pinned .v.sv2 { color: #b34a00; }\n.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }\n.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }\n.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }\n.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }\n.tl-leg.pinned .v.nv.n3 { color: #fff; }\n.tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }\n.lab-tools { flex-wrap: wrap; row-gap: 4px; }\n.tl-leg.axis .lim { color: var(--warn); }\n\n/* 一鍵帶入：工具列上唯一的主要動作 */\n.bar-btn.primary { background: #e6f4f6; border-color: #e6f4f6; color: #0b3c46; font-weight: 650; }\n.bar-btn.primary:hover { background: #fff; border-color: #fff; }\n/* 窄版：其餘按鈕只留圖示（title 有說明），把位置讓給「帶入」與天數輸入框 */\n.dock.narrow .bar-btn .t { display: none; }\n.dock.narrow .bar-btn { padding: 0 7px; }\n.dock.narrow .bar-btn.primary { padding: 0 9px; }\n/* 窄版的狀態訊息自己一行：一鍵帶入的結果比較長，讓它最多排兩行 */\n.dock.narrow .bar .status { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }\n\n/* 隔離：床號旁邊，要一眼看得到 */\n.iso { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 7px; border-radius: 5px; background: #8a2330; color: #fff; font-size: 12px; white-space: nowrap; }\n.iso[hidden] { display: none; }\n.iso b { font-size: 12.5px; font-weight: 650; padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, .18); line-height: 19px; }\n\n/* 帶入列：游標停在 note 的 [Abx]、[Lab]、[Pathogen]… 段落時，那一段可以帶入的資料 */\n.ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; max-height: 92px; overflow-y: auto; padding: 6px 10px; background: #fff8e1; border-bottom: 1px solid #e2cf96; font-size: 12.5px; }\n.ctx[hidden] { display: none; }\n.ctx > b { color: var(--warn); font-weight: 650; margin-right: 2px; }\n.ctx button { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; height: 24px; padding: 0 8px; border: 1px solid #d8c48a; border-radius: 5px; background: #fff; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ctx button:hover { background: var(--accent-bg); border-color: var(--accent); }\n.ctx button.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }\n.ctx button.main:hover { background: var(--accent-ink); }\n.ctx button .ic { width: 13px; height: 13px; color: var(--accent); }\n.ctx button.main .ic { color: #fff; }\n.ctx .hint { color: var(--ink-3); }\n.bar-btn .cnt:not(:empty) { min-width: 16px; padding: 0 4px; border-radius: 8px; background: #ffd98a; color: var(--shell); font-size: 11px; font-weight: 700; text-align: center; }\n";
 
 // ---- src/workspace/view.js ----
 // Progress note 工作畫面的顯示層：把資料模型 M 畫進 shadow root。不碰網路，也不碰病歷表單。
@@ -3340,11 +3375,14 @@ const PNW_VIEW = (() => {
     <label class="range-n" id="rangeBox" hidden><input type="number" id="rangeDays" min="1" max="60" step="1" value="14" aria-label="時間軸天數"> 天</label>
     <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('rows')}<span class="t">精簡</span></button>
     <button class="bar-btn primary" type="button" id="btnFill" title="一鍵帶入：把 V/S、上一篇之後的新 Lab、影像、培養與病原檢驗、管路放進這篇 note 對應的地方。只填空的地方、只加不刪；V/S 那一段如果全是舊數值會換成新的。不會存檔。">${icon('insert')}帶入</button>
+    <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('rows')}<span class="t">展開</span></button>
+    <button class="bar-btn" type="button" id="btnTray" title="交班：把這位病人最新的 note 與目前資料收進交班匣，最後一次複製全部病人貼給 Codex">${icon('list')}<span class="t">交班</span><span class="cnt" id="trayN"></span></button>
     <span class="status" id="status" role="status" aria-live="polite"></span>
     <button class="bar-btn" type="button" id="btnList" aria-pressed="false" title="清單：顯示或隱藏 HIS 左邊的 note 清單">${icon('list')}<span class="t">清單</span></button>
     <button class="bar-btn" type="button" id="btnReload" title="重抓：重新抓這位病人的資料">${icon('reload')}<span class="t">重抓</span></button>
     <button class="bar-btn" type="button" id="btnHide" title="收起：收起工作畫面，回到 HIS 原本的版面">${icon('close')}<span class="t">收起</span></button>
   </div>
+  <div class="ctx" id="ctx" hidden></div>
   <section class="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
     <div class="tl-legend" id="tlLegend"></div>
     <div class="tl-plot" id="tlPlot"><svg id="tlSvg" role="img" aria-label="時間軸圖"></svg><div class="tl-read" id="tlRead" hidden></div></div>
@@ -4329,13 +4367,17 @@ const PNW_VIEW = (() => {
     /* ---------- 事件 ---------- */
     const dock = $('#dock');
     // 按插入鈕時不要把焦點從 HIS 的文字框搶走，游標才留在原位
-    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnFill')) e.preventDefault(); });
+    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnFill, .ctx button')) e.preventDefault(); });
     dock.addEventListener('click', (e) => {
       const t = e.target;
       const b = t.closest('[data-ins]');
       if (b) { const it = INS[+b.dataset.ins]; if (it) hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); return; }
       if (t.closest('#btnLabMerge')) { hooks.labMerge(); return; }
       if (t.closest('#btnFill')) { hooks.fillAll(); return; }
+      const cb = t.closest('[data-ctx]');
+      if (cb) { const it = CTX[+cb.dataset.ctx]; if (it) { if (it.act) it.act(); else hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); } return; }
+      if (t.closest('#btnFit')) { hooks.toggleFit(); return; }
+      if (t.closest('#btnTray')) { hooks.tray(); return; }
       const fo = t.closest('[data-focus]'); if (fo) { focusRow(fo.dataset.focus); return; }
       const rg = t.closest('[data-range]');
       if (rg) {
@@ -4468,8 +4510,38 @@ const PNW_VIEW = (() => {
       return { text: m.groups.map((g) => fmtGroup(g, idx, m)).filter(Boolean).join('\n'), days: idx.map((i) => m.cols[i].d).join('、') };
     }
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
-    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length }; };
-    return { debug, render, say, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
+    // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
+    const abxLineOf = (a) => (a.end != null ? `${a.name} ${md(a.start)}-${md(a.end)}` : `${a.name} ${md(a.start)}- (D${dayNo(a.start)})`);
+    function abxItems() {
+      const all = [...(M.abx || [])].sort((a, b) => a.start - b.start);
+      const live = all.filter((a) => a.end == null), ended = all.filter((a) => a.end != null && a.end > now() - 10 * DAY);
+      return { all: all.map(abxLineOf).join('\n'), items: [...live, ...ended].map((a) => ({ label: a.name + (a.end != null ? '（已停）' : ` D${dayNo(a.start)}`), text: abxLineOf(a) })) };
+    }
+    function medItems() {
+      const abxList = M.abx || [];
+      return ((M.meds && M.meds.today) || []).filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))))
+        .map((m) => ({ label: m.name, text: `${m.name} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim() }));
+    }
+    function ioText() {
+      const days = ((M.io && M.io.days) || []).slice(-4);
+      return days.map((d) => `I/O ${md(d.ms)}${d.partial ? ' (so far)' : ''}: ${Math.round(d.in)}/${Math.round(d.out)} (${d.net > 0 ? '+' : ''}${Math.round(d.net)})`).join('\n');
+    }
+    // 帶入列：model = { title, hint, items: [{ label, text | act, main }] }；null 就收起來
+    const CTX = [];
+    let ctxKey = '';
+    function showCtx(model) {
+      const box = $('#ctx');
+      const key = model ? JSON.stringify([model.title, model.hint, (model.items || []).map((it) => [it.label, typeof it.text === 'string' ? it.text : '', !!it.main])]) : '';
+      if (key === ctxKey) return;                     // 一樣的內容不要重畫（游標每動一下都會叫）
+      ctxKey = key;
+      CTX.length = 0;
+      if (!model) { box.hidden = true; box.innerHTML = ''; return; }
+      const btns = (model.items || []).map((it) => { CTX.push(it); return `<button type="button" class="${it.main ? 'main' : ''}" data-ctx="${CTX.length - 1}" title="${esc(it.tip || (it.act ? it.label : '插入到游標處：' + (typeof it.text === 'string' ? it.text : it.label)))}">${it.act ? '' : icon('insert')}${esc(it.label)}</button>`; }).join('');
+      box.innerHTML = `<b>${esc(model.title)}</b>${btns}${model.hint ? `<span class="hint">${esc(model.hint)}</span>` : ''}`;
+      box.hidden = false;
+    }
+    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();
@@ -4515,6 +4587,8 @@ html.pnw-on #NTUHWeb1_PnlBlankNote, html.pnw-on #NTUHWeb1_PnlBlankNote > div, ht
 html.pnw-on #BlankContentArea { width: 100% !important; box-sizing: border-box !important; }
 html.pnw-on #${ED}, html.pnw-on #NTUHWeb1_BlankNoteMainTab_txbBlankTitle { width: 100% !important; box-sizing: border-box !important; }
 html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !important; }
+/* 欄位展開：空的 Brief Summary of yesterday 收成一行，點進去（或有內容）才回到原本的高度 */
+html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height: 0 !important; overflow: hidden !important; resize: none !important; }
 `;
   const style = document.createElement('style');
   style.id = 'pnw-page-css'; style.textContent = PAGE_CSS;
@@ -4542,7 +4616,8 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     view.setListPressed(!noList);
     view.setHidden(hidden);
   }
-  const onResize = () => layout();
+  let fitTimer = 0;
+  const onResize = () => { layout(); clearTimeout(fitTimer); fitTimer = setTimeout(() => fitAll(), 150); };
   window.addEventListener('resize', onResize);
 
   /* ---------- 原生文字框 ---------- */
@@ -4552,13 +4627,22 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   let picked = null, typing = false;
   const pos = new WeakMap();
   const shown = (el) => !!(el && el.isConnected && el.offsetParent);
-  const isField = (t) => !!t && t.nodeType === 1 && t.tagName === 'TEXTAREA' && !host.contains(t) && t.id !== 'pnwdiag' && !/Title$/.test(t.id);
+  const isField = (t) => !!t && t.nodeType === 1 && t.tagName === 'TEXTAREA' && !host.contains(t) && t.id !== 'pnwdiag' && t.id !== 'pnwclip' && !/Title$/.test(t.id);
   function fields() {
     const box = document.getElementById('editcontent') || document.body;
     return [...box.querySelectorAll('textarea')].filter((t) => isField(t) && shown(t));
   }
-  const saveCaret = (e) => { const t = e.target; if (!isField(t)) return; pos.set(t, { s: t.selectionStart, e: t.selectionEnd }); if (!typing) picked = t; };
-  ['focusin', 'keyup', 'mouseup', 'select', 'input'].forEach((ev) => document.addEventListener(ev, saveCaret, true));
+  const saveCaret = (e) => {
+    const t = e.target; if (!isField(t)) return;
+    pos.set(t, { s: t.selectionStart, e: t.selectionEnd }); if (!typing) picked = t;
+    if (e.type === 'input' || e.type === 'focusin') fitOne(t);
+    if (e.type === 'focusin' || (e.type === 'focusout' && FOLD.test(t.id))) fitOne(t);
+    if (e.type === 'input' || e.type === 'focusout') captureEvent(t);
+    clearTimeout(ctxTimer); ctxTimer = setTimeout(updateCtx, 120);
+  };
+  let ctxTimer = 0;
+  const CARET_EVENTS = ['focusin', 'focusout', 'keyup', 'mouseup', 'select', 'input'];
+  CARET_EVENTS.forEach((ev) => document.addEventListener(ev, saveCaret, true));
   /** 欄位名稱：往上找最近的標題列（同一欄的那一格），找不到就回空字串 */
   // HIS 結構化 note 的欄位 id（2026-11-15 從病程頁隱藏的面板讀到的）
   const FIELD_IDS = [
@@ -4601,6 +4685,33 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     return ta;
   }
   const where = (ta) => { const n = fieldName(ta); return n ? `到「${n}」` : ''; };
+
+  /* ---------- 欄位展開：PAP 的診斷、Assessment、Plan 依內容拉高（不用在小格子裡捲）；空的 Brief Summary of yesterday 收成一行 ---------- */
+  // 只改文字框的高度，不搬動任何表單元素；「展開」鈕關掉就回到 HIS 原本的高度
+  const GROW = /(?:txbProblem|txbAssessment|txbPlan)\d+$/;
+  const FOLD = /BrifSummaryOfYesterday$/;
+  let fitOn = pref('fit', '1') === '1';
+  function fitOne(t) {
+    if (!t || t.tagName !== 'TEXTAREA') return;
+    if (FOLD.test(t.id)) { t.classList.toggle('pnw-fold', fitOn && !hidden && !t.value.trim()); return; }
+    if (!GROW.test(t.id) || !shown(t)) return;
+    if (!t.dataset.pnwH) { t.dataset.pnwH = String(t.offsetHeight); t.dataset.pnwS = t.style.height; t.dataset.pnwB = t.style.boxSizing; }
+    if (!fitOn || hidden) { t.style.height = t.dataset.pnwS || ''; t.style.boxSizing = t.dataset.pnwB || ''; return; }
+    const h0 = +t.dataset.pnwH, x = window.scrollX, y = window.scrollY;
+    t.style.boxSizing = 'border-box';
+    t.style.height = h0 + 'px';                        // 先回到原本高度再量，內容變少時才縮得回來
+    const want = Math.max(h0, t.scrollHeight + (t.offsetHeight - t.clientHeight) + 2);
+    if (want !== h0) t.style.height = want + 'px';
+    if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+  }
+  function fitAll() {
+    const box = document.getElementById('editcontent') || document.body;
+    for (const t of box.querySelectorAll('textarea')) if (GROW.test(t.id) || FOLD.test(t.id)) fitOne(t);
+  }
+  function toggleFit() {
+    fitOn = !fitOn; setPref('fit', fitOn ? '1' : '0'); view.setFit(fitOn); fitAll();
+    view.say(fitOn ? '已展開：PAP 的診斷、Assessment、Plan 依內容拉高；空的 Brief Summary of yesterday 收成一行' : '已回到 HIS 原本的欄位高度', 'done');
+  }
   // 用 execCommand 寫入，Ctrl+Z 才復原得回來，HIS 自己掛的 input 事件也收得到
   function typeInto(ta, s, e, text) {
     typing = true;
@@ -4638,6 +4749,16 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     const parts = [r.done.length ? '[Lab]：' + r.done.join('、') : '', pa.added || pa.updated || pa.moved ? '[Pathogen]：' + datedMsg(pa, '結果') : ''].filter(Boolean);
     if (!parts.length) { view.say(r.why, 'warn'); return; }
     view.say(`已補進${fieldName(ta) ? `「${fieldName(ta)}」` : ''} ${parts.join('；')}（Ctrl+Z 可復原；還沒存檔）`, 'done');
+  }
+  /** Lab 表格一列開頭的日期（與時間）。跨年：月份比現在大超過 6 個月就當作去年 */
+  function rowKey(line) {
+    const m = String(line).trim().match(/^(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?(?!\d)/);
+    if (!m) return null;
+    const now = new Date(), mon = +m[1];
+    const y = now.getFullYear() - (mon - (now.getMonth() + 1) > 6 ? 1 : 0);
+    const hm = m[3] != null ? +m[3] * 60 + +m[4] : null;
+    const day = new Date(y, mon - 1, +m[2]).getTime();
+    return { day, hm, ms: day + (hm == null ? 0 : hm * 60000) };
   }
   /** 把新結果併進 ta 的 [Lab] 段。回傳 { done: 補了哪些表, why: 沒補的原因, insert: 找不到 [Lab] 段時可另外插入的文字 }，不自己顯示訊息 */
   function labMergeInto(ta) {
@@ -4681,9 +4802,19 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
       const cols = [...head.matchAll(/\S+/g)].map((m) => ({ k: m[0], at: m.index }));
       const newCols = sec.lines[0].trim().split(/\s{2,}/);
       const same = newCols.every((c) => cols.some((x) => x.k === c));
-      const have = new Set(lines.slice(hAt + 2, end).map((l) => l.trim().split(/\s{2,}/)[0]));
-      const rows = sec.lines.slice(1).filter((l) => l.trim() && !have.has(l.trim().split(/\s{2,}/)[0]));
+      const old = lines.slice(hAt + 2, end);
+      const have = new Set(old.map((l) => l.trim().split(/\s{2,}/)[0]));
+      // 同一天已經有一列（不管有沒有寫時間）就不再加，避免「12/01」出現兩次
+      const dup = (l) => { const k = rowKey(l); return !!k && old.some((o) => { const q = rowKey(o); return q && q.day === k.day && (q.hm == null || k.hm == null || q.hm === k.hm); }); };
+      const rows = sec.lines.slice(1).filter((l) => l.trim() && !have.has(l.trim().split(/\s{2,}/)[0]) && !dup(l));
       if (!rows.length) continue;
+      // 照日期（與時間）插在對的位置：11/29、12/01 之間補 11/30，而不是接在 12/01 後面
+      const putSorted = (row) => {
+        const k = rowKey(row);
+        let at = end;
+        if (k) for (let i = hAt + 2; i < end; i++) { const q = rowKey(lines[i]); if (q && q.ms > k.ms) { at = i; break; } }
+        lines.splice(at, 0, row); end++;
+      };
       if (same) {
         const out = rows.map((l) => {
           const parts = l.trim().split(/\s{2,}/);
@@ -4692,7 +4823,7 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
           cols.forEach((c) => { const i = newCols.indexOf(c.k); row = row.padEnd(Math.max(c.at, row.length + 2)) + (i >= 0 ? parts[i + 1] : '-'); });
           return row;
         });
-        lines.splice(end, 0, ...out);
+        out.sort((a, b) => ((rowKey(a) || { ms: Infinity }).ms - (rowKey(b) || { ms: Infinity }).ms)).forEach(putSorted);
       } else {
         // 欄位不一樣（多了新項目）：整張新表接在原表後面，由使用者決定怎麼併
         lines.splice(end, 0, sec.lines[0], ...rows);
@@ -4713,6 +4844,15 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   // （前一篇帶過來的舊數值，本來就要換掉）；夾了別的字就不動。
   const VS_LINE = /^\s*(?:\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}\s+)?(?:T\s*[:：]|BP\s*[:：]|SpO2\s*[:：]|體重\s*[:：])/i;
   const onlyVs = (text) => { const ls = text.split('\n').filter((l) => l.trim()); return ls.length > 0 && ls.every((l) => VS_LINE.test(l)); };
+  // HIS 開新 note 時 Objective 會自己帶「T: … P: … R: …／BP: …／Pain: 0 分」。Pain 不是生命徵象頁的資料，保留在後面
+  const KEEP_LINE = /^\s*(?:Pain|疼痛)\s*[:：]/i;
+  /** 換成新的 V/S 之後的整段文字；有 V/S 與 Pain 以外的內容就回 null（不動） */
+  function vsSwap(cur, vs) {
+    const ls = cur.replace(/\r/g, '').split('\n').filter((l) => l.trim());
+    if (!ls.length) return vs;
+    if (!ls.every((l) => VS_LINE.test(l) || KEEP_LINE.test(l))) return null;
+    return [vs, ...ls.filter((l) => KEEP_LINE.test(l))].join('\n');
+  }
   // 段落標題：[V/S]、[Lab]、[Image]… 或 ===Plan===。「[11/14] Sputum: …」這種日期開頭的是內容，不是標題
   const SEC_HEAD = /^\s*(?:\[(?!\d{1,2}\/\d{1,2}\])[^\]\n]+\]|={2,})/;
   /** 在 free note 裡找 [名稱] 段：內容是 lines[from..to)，不含段尾的空行 */
@@ -4843,15 +4983,17 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     else if (free) {
       const lines = linesOf(free), b = block(lines, /^\s*\[V\/S\]/i);
       const cur = b ? lines.slice(b.from, b.to).join('\n') : '';
+      const next = b ? vsSwap(cur, vs.text) : null;
       if (!b) skip.push('V/S：note 裡沒有 [V/S] 段');
-      else if (cur.trim() === vs.text.trim()) skip.push('V/S：已經是這組數值');
-      else if (!cur.trim() || onlyVs(cur)) { setBlock(free, lines, b, vs.text); done.push(`[V/S]（${cur.trim() ? '換成' : '填入'}${vs.when}）`); }
+      else if (next != null && cur.trim() === next.trim()) skip.push('V/S：已經是這組數值');
+      else if (next != null) { setBlock(free, lines, b, next); done.push(`[V/S]（${cur.trim() ? '換成' : '填入'}${vs.when}）`); }
       else skip.push('V/S：[V/S] 段有數值以外的內容');
     } else {
       const o = by(/txbObject$/) || by(/PhysicalExamAndAssessment$/);
+      const next = o ? vsSwap(o.value, vs.text) : null;
       if (!o) skip.push('V/S：這種 note 沒有放生命徵象的欄位');
-      else if (o.value.trim() === vs.text.trim()) skip.push(`V/S：${nm(o)} 已經是這組數值`);
-      else if (!o.value.trim() || onlyVs(o.value)) { const was = o.value.trim(); typeInto(o, 0, o.value.length, vs.text); done.push(`${nm(o)}（${was ? '換成' : '填入'}${vs.when}的 V/S）`); }
+      else if (next != null && o.value.trim() === next.trim()) skip.push(`V/S：${nm(o)} 已經是這組數值`);
+      else if (next != null) { const was = o.value.trim(); typeInto(o, 0, o.value.length, next); done.push(`${nm(o)}（${was ? '換成' : '填入'}${vs.when}的 V/S${/Pain/i.test(next) ? '，Pain 保留' : ''}）`); }
       else skip.push(`V/S：${nm(o)} 已有其他內容`);
     }
 
@@ -4890,6 +5032,210 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
     }
 
     view.say((done.length ? '已帶入：' + done.join('；') : '沒有可以帶入的內容') + (skip.length ? '｜沒動：' + skip.join('；') : '') + (done.length ? '（Ctrl+Z 可復原；還沒存檔）' : ''), done.length ? 'done' : 'warn');
+  }
+
+  /* ---------- 帶入列：游標停在哪一段，就把那一段用得到的資料放在工作畫面最上面 ---------- */
+  const SEC_KIND = [
+    [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
+    [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
+    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'],
+  ];
+  /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
+  function sectionAt(ta) {
+    const at = (pos.get(ta) || { s: ta.selectionStart }).s;
+    const ls = ta.value.slice(0, at).replace(/\r/g, '').split('\n');
+    for (let i = ls.length - 1; i >= 0; i--) {
+      const m = ls[i].match(/^\s*\[([^\]\n]+)\]/);
+      if (m && !/^\d{1,2}\/\d{1,2}$/.test(m[1].trim())) return m[1].trim();
+      if (/^\s*={2,}/.test(ls[i])) return '';
+    }
+    return '';
+  }
+  const kindOf = (name) => { for (const [re, k] of SEC_KIND) if (re.test(name)) return k; return ''; };
+  const notebookOf = (t) => !!t && /^\s*==\s*Timeline\s*==\s*$/im.test(t.value);
+  function mergeSection(spec, list, what) {
+    const ta = shown(picked) ? picked : null;
+    if (!ta || ta.readOnly || ta.disabled) { view.say('先在要補的欄位裡點一下', 'warn'); return; }
+    const r = datedMergeInto(ta, list(), spec, ta.id !== ED);
+    view.say(r.added || r.updated || r.moved ? `已補進${where(ta)} ${spec.name}：${datedMsg(r, what)}（Ctrl+Z 可復原；還沒存檔）` : r.why, r.added || r.updated || r.moved ? 'done' : 'warn');
+  }
+  function ctxModel(ta) {
+    if (notebookOf(ta)) return eventModel(ta);
+    const sec = sectionAt(ta);
+    let kind = kindOf(sec);
+    if (!kind && !sec) kind = /txbObject$|PhysicalExamAndAssessment$/.test(ta.id) ? 'vs' : /BSIBundle$/.test(ta.id) ? 'tube' : '';
+    const vs = view.vsText(), tubes = view.tubesText();
+    switch (kind) {
+      case 'abx': { const a = view.abxItems(); return a.items.length ? { title: '[Abx]', items: [{ label: '整個住院期間', text: a.all, main: true }, ...a.items] } : { title: '[Abx]', hint: M.loading.has('abx') ? '抗生素載入中…' : '這次住院沒有抗生素紀錄' }; }
+      case 'lab': return { title: '[Lab]', items: [{ label: '補進 [Lab]（照日期排）', act: labMerge, main: true, tip: '把 [Lab] 最後日期之後的新結果（或在 Lab 表頭勾的抽血日）照日期插進表格' }, { label: '新抽血日的表格', text: () => view.labNewText().text }], hint: '要補較早的日子：在右邊 Lab 表頭「帶入」勾那一天' };
+      case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.title}: ${e.text}`, text: `<${e.md}> ${e.title}: ${e.text}` }))] }; }
+      case 'image': { const es = imageEntries(); const all = (M.pacs || []).slice(0, 8).map((p) => ({ label: `${mdOf(p.ms)} ${p.title}`, text: `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 600)}` })); return { title: '[Image]', items: [{ label: '補進 [Image]', act: () => mergeSection(IMAGE, imageEntries, '報告'), main: true }, ...all], hint: es.length ? '' : '上一篇之後沒有新的影像' }; }
+      case 'vs': return { title: 'V/S', items: [vs.text && { label: `V/S（${vs.when.trim()}）`, text: vs.text, main: true }, { label: 'I/O', text: () => view.ioText() }].filter(Boolean) };
+      case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
+      case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
+      case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
+      case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
+      default: return null;
+    }
+  }
+  let trayOpen = false;
+  function updateCtx() {
+    if (trayOpen) return;
+    const ta = shown(picked) ? picked : null;
+    let model = null;
+    try { model = ta ? ctxModel(ta) : null; } catch (e) { console.warn('[pn-workspace] 帶入列', e); }
+    view.showCtx(model);
+  }
+
+  /* ---------- [Event] → 左上角筆記「Timeline; Course」的 ==Timeline== 底下 ---------- */
+  // 腳本不存筆記：只把文字放進筆記的文字框，使用者自己按筆記的儲存
+  const EVH = /^\s*[-‧•]\s*\d{1,2}\/\d{1,2}\b/;               // 一筆事件的開頭：「- 12/02 …」
+  const norm = (x) => String(x).replace(/\s+/g, ' ').trim();
+  let evCap = null;                                           // 最近在 note 裡看到的 [Event] 段：{ text, at }
+  function eventText(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    const head = lines.findIndex((l) => /^\s*(?:A:\s*)?\[Events?\]\s*$/i.test(l));
+    if (head < 0) return '';
+    let to = head + 1;
+    while (to < lines.length && !SEC_HEAD.test(lines[to]) && !/^(?:#\d+ |  [AP]: )/.test(lines[to])) to++;
+    while (to > head + 1 && !lines[to - 1].trim()) to--;
+    return lines.slice(head + 1, to).join('\n');
+  }
+  function captureEvent(t) {
+    if (!t || notebookOf(t)) return;
+    const ev = eventText(t.value);
+    if (ev.trim()) evCap = { text: ev, at: (+new Date()) };
+  }
+  /** [Event] 段切成一筆一筆：{ head, body }。開頭不是「- MM/DD」的行併進上一筆 */
+  function eventGroups(text) {
+    const out = [];
+    for (const l of String(text).split('\n')) {
+      if (EVH.test(l) || (!out.length && l.trim())) out.push({ head: l, body: [] });
+      else if (out.length) out[out.length - 1].body.push(l);
+    }
+    for (const g of out) while (g.body.length && !g.body[g.body.length - 1].trim()) g.body.pop();
+    return out;
+  }
+  /** 算出接上之後的筆記：已經有的那一筆只補缺的細節行，沒有的整筆接在 ==Timeline== 最後一行下面 */
+  function eventMerge(nbText, groups) {
+    const lines = nbText.replace(/\r/g, '').split('\n');
+    const t = lines.findIndex((l) => /^\s*==\s*Timeline\s*==\s*$/i.test(l));
+    if (t < 0) return null;
+    let e = t + 1; while (e < lines.length && !/^\s*==[^=].*==\s*$/.test(lines[e])) e++;
+    let end = e; while (end > t + 1 && !lines[end - 1].trim()) end--;
+    let added = 0, extended = 0;
+    for (const g of groups) {
+      let hi = -1; for (let i = t + 1; i < end; i++) if (norm(lines[i]) === norm(g.head)) { hi = i; break; }
+      if (hi < 0) { lines.splice(end, 0, g.head, ...g.body); end += 1 + g.body.length; added++; continue; }
+      let he = hi + 1; while (he < end && !EVH.test(lines[he])) he++;
+      while (he > hi + 1 && !lines[he - 1].trim()) he--;
+      const have = new Set(lines.slice(hi + 1, he).map(norm).filter(Boolean));
+      const miss = have.size ? g.body.filter((l) => l.trim() && !have.has(norm(l))) : g.body;
+      if (miss.some((l) => l.trim())) { lines.splice(he, 0, ...miss); end += miss.length; extended++; }
+    }
+    return { text: lines.join('\n'), added, extended };
+  }
+  let evFetch = null;                                         // 沒在這頁看到 [Event] 時，去讀最新一篇 note
+  function eventSource() {
+    if (evCap) return evCap.text;
+    if (!evFetch) {
+      evFetch = S.latestNote().then((r) => { const ev = r ? eventText(r.text) : ''; if (ev.trim() && !evCap) evCap = { text: ev, at: (+new Date()), from: r.n }; return ev; })
+        .catch(() => '').finally(() => setTimeout(updateCtx, 0));
+    }
+    return '';
+  }
+  function eventModel(nb) {
+    const src = eventSource();
+    if (!src.trim()) return { title: '筆記', hint: evFetch && !evCap ? '找 [Event] 中…（讀最新一篇 note）' : '這次沒有在 note 裡看到 [Event] 段' };
+    const r = eventMerge(nb.value, eventGroups(src));
+    if (!r) return { title: '筆記', hint: '這篇筆記沒有 ==Timeline== 這一行' };
+    const n = r.added + r.extended;
+    return { title: '筆記 Timeline', items: n ? [{ label: `接上 [Event]（新 ${r.added} 筆${r.extended ? `、補細節 ${r.extended} 筆` : ''}）`, act: () => eventApply(nb), main: true, tip: '接在 ==Timeline== 最後一行下面；已經有的不重複加。不會存檔' }] : [], hint: n ? (evCap && evCap.from ? `來源：${mdOf(evCap.from.ms)} 的 note` : '來源：剛才 note 的 [Event]') : '[Event] 的內容都已經在 Timeline 裡了' };
+  }
+  function eventApply(nb) {
+    if (!nb.isConnected || nb.readOnly || nb.disabled) { view.say('筆記目前不能編輯', 'warn'); return; }
+    const r = eventMerge(nb.value, eventGroups(eventSource()));
+    if (!r || !(r.added + r.extended)) { view.say('沒有可以接上的事件', 'warn'); return; }
+    const top = nb.scrollTop;
+    typeInto(nb, 0, nb.value.length, r.text);
+    nb.scrollTop = top;
+    view.say(`已接到 ==Timeline==：新 ${r.added} 筆${r.extended ? `、補細節 ${r.extended} 筆` : ''}（Ctrl+Z 可復原；請自己按筆記的儲存）`, 'done');
+    updateCtx();
+  }
+
+  /* ---------- 交班匣：每位病人最新的 note＋目前資料，最後一次複製全部貼給 Codex ---------- */
+  // 存在這台電腦瀏覽器的 localStorage（跨分頁共用），20 小時後自動丟掉；按「清空」立刻刪除
+  const TRAY = 'pnw.tray', TRAY_TTL = 20 * 3600e3;
+  function trayGet() {
+    let v = {}; try { v = JSON.parse(localStorage.getItem(TRAY) || '{}') || {}; } catch (e) { v = {}; }
+    const now = (+new Date());
+    for (const k of Object.keys(v)) if (!(now - v[k].at < TRAY_TTL)) delete v[k];
+    return v;
+  }
+  function traySet(v) { try { if (Object.keys(v).length) localStorage.setItem(TRAY, JSON.stringify(v)); else localStorage.removeItem(TRAY); } catch (e) { view.say('交班匣存不進瀏覽器：' + ((e && e.message) || e), 'warn'); } view.setTrayN(Object.keys(v).length); }
+  const onStorage = (e) => { if (e.key === TRAY) { view.setTrayN(Object.keys(trayGet()).length); if (trayOpen) showTray(); } };
+  window.addEventListener('storage', onStorage);
+  const bedKey = (b) => String(b || '').split('-').map((x) => (/^\d+$/.test(x) ? x.padStart(4, '0') : x.padStart(6, ' '))).join('-');
+  async function trayAdd() {
+    if (M.loading.size) { view.say('資料還在載入，等狀態列顯示「資料已更新」再按一次', 'warn'); return; }
+    view.say('讀最新一篇 note…');
+    let note = null, err = '';
+    try { note = await S.latestNote(); } catch (e) { err = (e && e.message) || String(e); }
+    const d = new Date(), today = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const [ward, room, bed] = String(P.bed || '').split('-');
+    const sec = (name, body) => (String(body || '').trim() ? `[${name}]\n${String(body).trim()}` : '');
+    const vs = view.vsText(), a = view.abxItems();
+    const pacs = (M.pacs || []).filter((p) => p.ms > (+new Date()) - 14 * DAY).reverse().map((p) => `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 400)}`).join('\n');
+    const nt = note ? `【最新 note】${mdOf(note.n.ms)} ${new Date(note.n.ms).toTimeString().slice(0, 5)} ${note.n.title}\n${note.text}` : `【最新 note】讀取失敗${err ? '：' + err : '（這次住院沒有 progress 類 note）'}`;
+    const text = [
+      `===== ${[ward, room, bed].filter(Boolean).join(' ')} ${P.name} ${P.chart} ${P.sex} ${P.age} 入院 ${P.adm} =====`,
+      nt,
+      `【工作畫面資料，${today} 擷取】`,
+      sec('V/S', vs.text), sec('I/O', view.ioText()), sec('Abx', a.all),
+      sec('Pathogen', pathogenEntries().map((e) => `<${e.md}> ${e.title}: ${e.text}`).join('\n')),
+      sec('Tube', view.tubesText().text), sec('Image', pacs), sec('Meds', view.medItems().map((m) => m.text).join('\n')),
+      sec('Lab', view.labText()),
+    ].filter(Boolean).join('\n\n');
+    const v = trayGet();
+    v[P.chart || P.acct] = { at: (+new Date()), bed: P.bed, name: P.name, text };
+    traySet(v);
+    view.say(`已收進交班匣：${P.bed} ${P.name}${note ? '' : '（⚠ note 沒讀到，只有工作畫面資料）'}，目前 ${Object.keys(v).length} 位`, note ? 'done' : 'warn');
+    showTray();
+  }
+  function trayText(v) {
+    const list = Object.values(v).sort((x, y) => bedKey(x.bed).localeCompare(bedKey(y.bed)));
+    return `以下是 ${list.length} 位病人的最新資料，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。\n\n` + list.map((x) => x.text).join('\n\n\n');
+  }
+  async function trayCopy() {
+    const v = trayGet(), n = Object.keys(v).length;
+    if (!n) { view.say('交班匣是空的：先在每位病人的病程頁按「加入這位病人」', 'warn'); return; }
+    const text = trayText(v);
+    const ok = await copyText(text);
+    view.say(ok ? `已複製 ${n} 位病人（${text.length} 字），到 Codex 貼上就好` : '複製失敗：瀏覽器不讓寫剪貼簿，再按一次試試', ok ? 'done' : 'warn');
+  }
+  function showTray() {
+    trayOpen = true;
+    const v = trayGet(), list = Object.values(v).sort((x, y) => bedKey(x.bed).localeCompare(bedKey(y.bed)));
+    const mine = !!v[P.chart || P.acct];
+    view.showCtx({ title: `交班匣 ${list.length} 位`, items: [
+      { label: mine ? '更新這位病人' : '加入這位病人', act: trayAdd, main: true, tip: '讀最新一篇 note（含 PAP），加上 V/S、I/O、Abx、培養、管路、影像、用藥與 Lab' },
+      list.length && { label: `複製全部 ${list.length} 位`, act: trayCopy, tip: '照床號排好，複製成一段文字，到 Codex 貼一次' },
+      mine && { label: '移出這位', act: () => { const w = trayGet(); delete w[P.chart || P.acct]; traySet(w); showTray(); } },
+      list.length && { label: '清空', act: () => { traySet({}); view.say('交班匣已清空', 'done'); showTray(); } },
+      { label: '關閉', act: () => { trayOpen = false; view.showCtx(null); updateCtx(); } },
+    ].filter(Boolean), hint: list.length ? list.map((x) => `${x.bed} ${x.name}`).join('、') : '還沒有病人' });
+  }
+  function toggleTray() { if (trayOpen) { trayOpen = false; view.showCtx(null); updateCtx(); } else showTray(); }
+  /** 寫剪貼簿：先用 Clipboard API，不行再用 execCommand('copy') */
+  async function copyText(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
+    const ta = document.createElement('textarea');
+    ta.id = 'pnwclip'; ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;width:10px;height:10px;opacity:0';
+    document.documentElement.appendChild(ta);
+    const keep = document.activeElement;
+    typing = true;
+    try { ta.select(); return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); typing = false; if (keep && keep.focus) keep.focus(); }
   }
 
   /* ---------- 抓資料 ---------- */
@@ -4972,11 +5318,11 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   }
 
   const view = PNW_VIEW.create(root, M, {
-    insert, labMerge, fillAll,
+    insert, labMerge, fillAll, toggleFit, tray: toggleTray,
     reload: () => load(),
     needVitals: (days) => need('vit', days, ['tpr', 'io'], '生命徵象與 I/O'),
     needLabs: (days) => need('lab', days, ['labs'], '檢驗'),
-    hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); },
+    hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); fitAll(); },
     toggleList: () => { const off = document.documentElement.classList.contains('pnw-nolist'); listMode = off ? 'show' : 'hide'; layout(); },
     setBase: (ms) => {
       M.base = ms; view.render();
@@ -4989,6 +5335,10 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   const onDom = () => {
     const all = fields();
     const has = all.length > 0;
+    fitAll();
+    for (const t of all) captureEvent(t);
+    if (picked && !shown(picked)) picked = null;
+    updateCtx();
     if (has !== hadEditor) {
       hadEditor = has; layout();
       if (has && !hidden) { const pnl = all[0].closest('[id*="Pnl"]') || all[0]; pnl.scrollIntoView({ block: 'start' }); }
@@ -4998,17 +5348,107 @@ html.pnw-on #${ED} { height: calc(100vh - 150px) !important; min-height: 420px !
   const mo = new MutationObserver(() => { clearTimeout(moTimer); moTimer = setTimeout(onDom, 120); });
   mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 
+  view.setFit(fitOn); view.setTrayN(Object.keys(trayGet()).length);
   layout(); onDom();
   load();
   const destroy = () => {
     loadSeq++; mo.disconnect(); clearTimeout(moTimer);
     window.removeEventListener('resize', onResize);
-    ['focusin', 'keyup', 'mouseup', 'select', 'input'].forEach((ev) => document.removeEventListener(ev, saveCaret, true));
+    clearTimeout(ctxTimer);
+    CARET_EVENTS.forEach((ev) => document.removeEventListener(ev, saveCaret, true));
+    window.removeEventListener('storage', onStorage);
+    for (const t of document.querySelectorAll('textarea[data-pnw-h]')) { t.style.height = t.dataset.pnwS || ''; t.style.boxSizing = t.dataset.pnwB || ''; delete t.dataset.pnwH; }
+    for (const t of document.querySelectorAll('textarea.pnw-fold')) t.classList.remove('pnw-fold');
     host.remove(); style.remove();
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), version: '0.7.3' };
+  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), version: '0.8.0' };
+})();
+
+// ---- src/workspace/ward.js ----
+// 病房清單（OpenWard.aspx）的「交班複製」：勾好病人後一鍵讀每位最新一篇 note（含 PAP；admission note 轉成文字），
+// 照床號排好複製成一段文字，貼給 Codex 做交班單。只讀資料，不寫病歷。
+(() => {
+  'use strict';
+  if (!/\/OpenWard\.aspx$/i.test(location.pathname)) return;
+  if (window.top !== window) return;
+  if (document.getElementById('pnw-ward-btn')) return;
+  const HIS = PNW_HIS;
+  const txt = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+  const two = (n) => String(n).padStart(2, '0');
+  const md = (ms) => { const d = new Date(ms); return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+  const SESSION = new URLSearchParams(location.search).get('SESSION') || '';
+
+  /** 勾選的病人（和 ntuh-progress-writer 的 PN 批次用同一張表） */
+  function picked() {
+    const table = document.querySelector('[id$="DataGridAccountList"]');
+    if (!table) throw new Error('找不到病人清單表格');
+    const headRow = [...table.querySelectorAll('tr.tableTitle')].find((r) => r.closest('table') === table);
+    const nameCol = headRow ? [...headRow.cells].findIndex((c) => c.textContent.replace(/\s+/g, '') === '姓名') : -1;
+    return [...table.querySelectorAll('tr')]
+      .filter((r) => r.closest('table') === table && r.querySelector('input[type=checkbox]:checked') && r.querySelector('[id$="PatChartNo"]'))
+      .map((r) => {
+        const g = (s) => txt(r.querySelector(`[id$="${s}"]`));
+        return {
+          name: nameCol >= 0 ? txt(r.cells[nameCol]) : '',
+          ward: g('WardLabel'), room: g('RoomLabel'), bed: g('BedLabel'),
+          chart: g('PatChartNo'),
+          acct: ((r.querySelector('[id$="NEWSLabel"]') || { getAttribute: () => '' }).getAttribute('caseno') || '').trim(),
+          adm: (r.innerText.match(/\d{4}\/\d{2}\/\d{2}/) || [''])[0],
+        };
+      });
+  }
+
+  const btn = document.createElement('button');
+  btn.id = 'pnw-ward-btn'; btn.type = 'button';
+  btn.textContent = '交班複製';
+  btn.title = '勾好要交班的病人後按這裡：讀每位最新一篇 note（含 PAP），照床號排好複製，到 Codex 貼一次就好。只讀資料。';
+  btn.style.cssText = 'position:fixed;left:12px;bottom:64px;z-index:2147483000;padding:7px 12px;border:1px solid #0b6676;border-radius:6px;background:#0f3540;color:#eef5f6;font:600 13px "Segoe UI","Microsoft JhengHei UI",sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.25);cursor:pointer';
+  const label = (s) => { btn.textContent = s; };
+  let ready = '', busy = false;
+
+  async function copy(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    try { return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); }
+  }
+
+  btn.addEventListener('click', async () => {
+    if (busy) return;
+    // 上一次抓完但剪貼簿沒寫進去（瀏覽器要求要在按鈕的當下複製）：這次直接複製
+    if (ready) { const ok = await copy(ready); label(ok ? '已複製 ✓（再按重抓）' : '複製失敗，再按一次'); if (ok) ready = ''; return; }
+    let pats;
+    try { pats = picked(); } catch (e) { alert(e.message); return; }
+    if (!pats.length) { alert('還沒有勾選病人：先在清單勾要交班的病人'); return; }
+    busy = true;
+    const out = new Array(pats.length);
+    let done = 0, bad = 0;
+    label(`交班 0/${pats.length}…`);
+    // 一次兩位，不要一次灌爆院內主機；note 查詢都帶病人識別，不靠「最後載入的病人」
+    let next = 0;
+    const work = async () => {
+      while (next < pats.length) {
+        const i = next++, p = pats[i];
+        const head = `===== ${p.ward} ${p.room} ${p.bed} ${p.name} ${p.chart} 入院 ${p.adm} =====`;
+        try {
+          const r = await HIS.sources({ SESSION, acct: p.acct, chart: p.chart, adm: p.adm, personId: '' }).latestNote();
+          out[i] = r ? `${head}\n【最新 note】${md(r.n.ms)} ${r.n.title}\n${r.text}` : `${head}\n【最新 note】這次住院沒有 progress 類 note`;
+        } catch (e) { bad++; out[i] = `${head}\n【最新 note】讀取失敗：${(e && e.message) || e}`; }
+        label(`交班 ${++done}/${pats.length}…`);
+      }
+    };
+    await Promise.all([work(), work()]);
+    busy = false;
+    const text = `以下是 ${pats.length} 位病人的最新 note，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。\n\n` + out.join('\n\n\n');
+    const ok = await copy(text);
+    if (ok) label(`已複製 ${pats.length} 位 ✓${bad ? `（${bad} 位失敗）` : ''}`);
+    else { ready = text; label(`抓好了，按這裡複製（${pats.length} 位）`); }
+  });
+  document.body.appendChild(btn);
 })();
 
 })();

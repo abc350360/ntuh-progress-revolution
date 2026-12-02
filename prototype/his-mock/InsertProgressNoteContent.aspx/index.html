@@ -46,6 +46,8 @@
           <tr><td><textarea id="NTUHWeb1_ProgressNoteMainTab_txbSubject" style="width:222px;height:90px">Afebrile, still lethargic</textarea></td><td><textarea id="NTUHWeb1_ProgressNoteMainTab_txbObject" style="width:222px;height:90px"></textarea></td></tr>
           <tr><td colspan="2" class="hdr2">Assessment of Catheterization</td></tr>
           <tr><td colspan="2"><textarea id="NTUHWeb1_ProgressNoteMainTab_txbBSIBundle" style="width:452px;height:50px"></textarea></td></tr>
+          <tr><td colspan="2" class="hdr2">Brief Summary of yesterday</td></tr>
+          <tr><td colspan="2"><textarea id="NTUHWeb1_ProgressNoteMainTab_txbBrifSummaryOfYesterday" style="width:452px;height:160px"></textarea></td></tr>
           <tr><td colspan="2" class="hdr2">Problem Assessment Plan <input type="button" value="新增PAP"></td></tr>
           <tr><td colspan="2"><div style="background:#8fb0d8;padding:6px">
             <textarea id="NTUHWeb1_ProgressNoteMainTab_ucPAP_txbProblem1" style="width:436px;height:50px">[Active]
@@ -104,6 +106,53 @@ Supecef 11/10-11/14
 if (/[?&]kind=progress/.test(location.search)) {
   document.getElementById('NTUHWeb1_PnlBlankNote').style.display = 'none';   // 真的 HIS 也是：文字框還在，只是面板沒顯示
   document.getElementById('NTUHWeb1_PnlProgressNoteMainTab').style.display = '';
+}
+// 結構化 note 的擴充情境（&kind=progress&case=v08）：HIS 自己帶的 Objective（含 Pain）、[Lab] 表格缺一天、[Event] 段
+if (/[?&]case=v08/.test(location.search)) {
+  document.getElementById('NTUHWeb1_ProgressNoteMainTab_txbObject').value = `T: 36.6 °C P: 75 bpm R: 18 /min
+BP: 120/74 mmHg
+Pain: 0 分`;
+  document.getElementById('NTUHWeb1_ProgressNoteMainTab_ucPAP_txbProblem1').value = `[Active]
+#. Pneumonia
+#. AECOPD
+#. Hypertension
+#. CKD stage 3
+#. DM type 2
+#. BPH
+#. Gout
+
+[Underlying]
+#. Old CVA`;
+  document.getElementById('NTUHWeb1_ProgressNoteMainTab_ucPAP_txbAssessment1').value = `[Event]
+- 12/02 Transient desat. upon walking to toilet. CXR improving.
+
+      18:30 shortness of breath after taking a piss, SpO2:7X%
+      > PE: mild diffuse wheezing
+
+[Abx]
+
+[Lab]
+#. Hemogram
+       WBC    Hb
+11/29  11.49  11.7
+12/01  10.71  12.5
+
+[c/s note]11/2
+mostly due to poor intake`;
+}
+// 筆記本（&kind=notebook）：HIS 的筆記在同一個編輯區打開，標題＋內容兩格
+if (/[?&]kind=notebook/.test(location.search)) {
+  document.getElementById('NTUHWeb1_PnlBlankNote').style.display = 'none';
+  const nb = document.createElement('div');
+  nb.id = 'MockNotebook';
+  nb.innerHTML = '<div class="hdr2">標題</div><input id="MockNbTitle" value="Timeline; Course" style="width:780px"><div class="hdr2">內容</div><textarea id="MockNbContent" style="width:780px;height:300px"></textarea>';
+  document.getElementById('tblNoteMainTab').querySelector('td').appendChild(nb);
+  document.getElementById('MockNbContent').value = `==Timeline==
+- 11/29 Dyspnea/sputum aggravated for ~3 days -> ED; SpO2 90%
+- 12/01 Admitted. Add Doxycycline
+
+==Course==
+After admission, we kept Unasyn and add doxycycline.`;
 }
 if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_PnlBlankNote').style.display = 'none';
 </script>

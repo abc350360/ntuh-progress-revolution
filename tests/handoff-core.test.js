@@ -1,0 +1,146 @@
+// node tests/handoff-core.test.js — 全病房交班單整理規則的測試（假資料）
+const assert = require('assert');
+const C = require('../src/workspace/handoff-core.js');
+const now = new Date(2026, 11, 6, 10, 0).getTime();
+let n = 0;
+const t = (name, fn) => { fn(); n++; console.log('ok', name); };
+
+t('段落名稱對照', () => {
+  for (const [h, k] of [['Event', 'event'], ['Today event', 'event'], ['Interval Events', 'event'], ['Timeline', 'event'], ['Antibotics', 'abx'], ['Anti', 'abx'],
+    ['Cx', 'pathogen'], ['Microbiology', 'pathogen'], ['Positive culture', 'pathogen'], ['Lab summary', 'lab'], ['Cardiac Echo', 'exam'], ['POCUS', 'exam'],
+    ['Diet', 'nutrition'], ['O2 demand', 'o2'], ['Respiration', 'o2'], ['circulation', 'cir'], ['Cir', 'cir'], ['Tubes', 'tube'], ['focused PE', 'pe'], ['PE/NE', 'pe'],
+    ['Code/Key person', 'code'], ['Pneumonia', 'plan'], ['Diagnostic', 'plan'], ['Active', 'diag'], ['Underlying', 'diag']]) assert.strictEqual(C.kindOf(h), k, h);
+});
+
+t('行首日期的各種寫法', () => {
+  const f = (s) => { const h = C.headDate(s); return h && [h.mo, h.d, h.dx, h.mo2, h.d2, h.rest]; };
+  assert.deepStrictEqual(f('12/1: Fever'), [12, 1, '', 0, 0, 'Fever']);
+  assert.deepStrictEqual(f('- 12/04 CRP 35>17'), [12, 4, '', 0, 0, 'CRP 35>17']);
+  assert.deepStrictEqual(f('1120 Admitted'), [11, 20, '', 0, 0, 'Admitted']);
+  assert.deepStrictEqual(f('092X Persistent fever'), [9, 25, '2X', 0, 0, 'Persistent fever']);
+  assert.deepStrictEqual(f('0603–0911 Recurrent syncope'), [6, 3, '', 9, 11, 'Recurrent syncope']);
+  assert.deepStrictEqual(f('2026/12/01: Echo done'), [12, 1, '', 0, 0, 'Echo done']);
+  assert.deepStrictEqual(f('<11/26> CT'), [11, 26, '', 0, 0, 'CT']);
+  assert.strictEqual(C.headDate('1. Inf. control'), null);
+  assert.strictEqual(C.headDate('1000 kcal'), null);
+  assert.strictEqual(C.headDate('12/03 18:15').rest, '18:15');
+});
+
+t('沒寫年份的日期：12 月看到 1 月是明年以前不會發生，看到 11 月是今年', () => {
+  assert.strictEqual(new Date(C.msOf(11, 20, now)).getFullYear(), 2026);
+  assert.strictEqual(new Date(C.msOf(12, 30, now)).getFullYear(), 2026);
+  const jan = new Date(2027, 0, 3).getTime();
+  assert.strictEqual(new Date(C.msOf(12, 28, jan)).getFullYear(), 2026);
+});
+
+t('Event 段：續行接在同一筆、倒序寫也照日期排', () => {
+  const text = ['[Active]', '#. Pneumonia', '', '[Event]', '1118 Discuss with ID', '     add acyclovir', '1117 Try collar then desaturation', '     > back to ventilator', '[Plan]', '- keep'].join('\n');
+  const es = C.mergeEntries([C.timelineOf(text, now, false)]);
+  assert.strictEqual(C.courseText(es), '- 11/17 Try collar then desaturation; → back to ventilator\n- 11/18 Discuss with ID; add acyclovir');
+});
+
+t('筆記 ==Timeline==：只讀那一段', () => {
+  const nb = '==Timeline==\n- 11/26 CT: diverticulitis\n- 11/27 Admitted\n==Course==\nlong text';
+  assert.deepStrictEqual(C.timelineOf(nb, now, true).map((e) => e.md), ['11/26', '11/27']);
+});
+
+t('標題像 timeline 的筆記沒有段落標題：讀開頭那段，遇到 [Pathogen] 停', () => {
+  const nb = '10/04 Fever to ED\n      > Rapiacta\n10/16 Fever, suspect HAP\n\n[Pathogen]\n10/07 S/C(-)';
+  assert.deepStrictEqual(C.timelineOf(nb, now, true).map((e) => `${e.md} ${e.text}`), ['10/04 Fever to ED; → Rapiacta', '10/16 Fever, suspect HAP']);
+});
+
+t('Today event 沒寫日期：算 note 那天', () => {
+  const es = C.todayEvent('[Today event]\n- fair spirit\n- paracentesis', new Date(2026, 10, 30, 9).getTime());
+  assert.deepStrictEqual(es.map((e) => `${e.md} ${e.text}`), ['11/30 fair spirit; paracentesis']);
+});
+
+t('合併：同一天內容相近的只留一筆', () => {
+  const a = [{ ms: 1, md: '12/01', text: 'CT: perforation. Contact CRS' }];
+  const b = [{ ms: 1, md: '12/01', text: 'CT perforation, contact CRS' }, { ms: 2, md: '12/02', text: 'Fever' }];
+  assert.strictEqual(C.mergeEntries([a, b]).length, 2);
+});
+
+t('診斷：[Active] 到 [Underlying] 結束', () => {
+  const p = '[Active]\n#. Pneumonia\n#. AKI\n\n[Underlying]\n#. HTN\n\n[Plan]\n- abx';
+  assert.strictEqual(C.diagnosisOf(p), '[Active]\n#. Pneumonia\n#. AKI\n\n[Underlying]\n#. HTN');
+  assert.strictEqual(C.diagnosisOf('{Diagnosis}\n[Active]\n#. X'), '[Active]\n#. X');
+});
+
+t('分段：問題段落進計畫，資料段落分開', () => {
+  const b = C.bucket('[Pneumonia]\n- Brosym\n[Lab]\n12/01 WBC 10\n[Diet]\nNPO\n[Cardiac Echo]\nEF 60%');
+  assert.deepStrictEqual(Object.keys(b).sort(), ['exam', 'lab', 'nutrition', 'plan']);
+  assert.strictEqual(b.plan[0], '[Pneumonia]\n- Brosym');
+});
+
+t('Lab：每張表留最近 3 列，整欄空的拿掉', () => {
+  const lab = ['#. Hemogram', '       WBC    Hb    CRP', '11/28  9.1    10.2  -', '11/30  10.21  11.4  14.78', '12/02  12.12  11.5  35.65', '12/04  9.78   10.9  17.92',
+    '#. Liver', '       ALT  T-Bil', '11/20  -    1.2', '12/04  8    -', '12/05  pending (Liver)'].join('\n');
+  assert.strictEqual(C.trimLab(lab), ['#. Hemogram', 'Date  WBC   Hb   CRP', '11/30 10.21 11.4 14.78', '12/02 12.12 11.5 35.65', '12/04 9.78  10.9 17.92', '',
+    '#. Liver', 'Date  ALT T-Bil', '11/20 -   1.2', '12/04 8   -', '12/05  pending (Liver)'].join('\n'));
+});
+
+t('ChatGPT：去識別、指令、回覆切回各病人', () => {
+  assert.strictEqual(C.deidentify('王小明 A123456789 chart 1234567 on 2026/11/12', ['王小明']), '病人 <ID> chart <No> on 2026/11/12');
+  const pr = C.prompt([{ key: 'P01', text: 'After admission...' }]);
+  assert.ok(pr.includes('### P01\nAfter admission...'));
+  const got = C.parseReply('好的：\n### P01\n- 11/26 CT\n* 11/27 Admitted\n\n### P02\n- ??/?? Fever\n說明文字');
+  assert.deepStrictEqual(got, { P01: '- 11/26 CT\n- 11/27 Admitted', P02: '- ??/?? Fever' });
+  const es = C.entriesFromCourse(got.P02 + '\n- 11/20 X', now);
+  assert.deepStrictEqual(es.map((e) => e.md), ['??/??', '11/20']);
+});
+
+t('敘述型判斷', () => {
+  assert.ok(C.isNarrative('After admission, empirical antibiotic therapy with Brosym was initiated for suspected pneumonia. Hematology consultation was arranged due to elevated uric acid and LDH levels.'.repeat(2)));
+  assert.ok(!C.isNarrative('- 11/26 CT\n- 11/27 Admitted\n- 11/28 Fever'));
+});
+
+t('TSV：有換行或引號的格子加引號', () => {
+  assert.strictEqual(C.tsv([['a', 'b\nc', 'd"e']]), 'a\t"b\nc"\t"d""e"');
+});
+
+t('對齊', () => {
+  assert.strictEqual(C.align([['Brosym', '2000 mg', '11/23- D14'], ['Vancomycin', '1 g', '12/01- D6']]), 'Brosym     2000 mg 11/23- D14\nVancomycin 1 g     12/01- D6');
+});
+
+t('比日期行縮排更深的日期行算續行', () => {
+  const es = C.entries(['1117 try collar', '     11/13 broncho HSV-1', '1118 add acyclovir'], now);
+  assert.deepStrictEqual(es.map((e) => `${e.md} ${e.text}`), ['11/17 try collar; 11/13 broncho HSV-1', '11/18 add acyclovir']);
+  assert.strictEqual(C.entries(['- 12/05 Stable ======'], now)[0].text, 'Stable');
+});
+
+t('course：入院兩週前的略掉、最多 30 筆', () => {
+  const adm = new Date(2026, 10, 20).getTime();
+  const es = [{ ms: new Date(2026, 5, 1).getTime(), md: '06/01', text: 'old' }, { ms: new Date(2026, 10, 21).getTime(), md: '11/21', text: 'new' }];
+  assert.strictEqual(C.courseText(es, adm), '（略：入院兩週前的 1 筆）\n- 11/21 new');
+  const many = Array.from({ length: 35 }, (_, i) => ({ ms: adm + i * 3600000, md: '11/20', text: 'e' + i }));
+  assert.ok(C.courseText(many, adm).startsWith('（略：較早的 5 筆）\n- 11/20 e5'));
+});
+
+t('admission note 的病史：去掉 #. 過去病史', () => {
+  const adm = 'Admission Note\n主訴(Chief Complaint)\nFever\n病史(Brief History)\nThis 87-year-old woman has past history of:\n\n#. Fracture, s/p ORIF\n   on 2026/10/31\n#. DM\n\n  She was well until 5 days ago.\n\n  Fever since 11/30.\n過去病史(Past History)\nnone';
+  assert.strictEqual(C.hpiOf(adm), 'This 87-year-old woman has past history of:\n\nShe was well until 5 days ago.\n\nFever since 11/30.');
+});
+
+t('Lab：日期加時間的標籤不切開、舊的整天 pending 不留', () => {
+  const lab = ['#. Hemogram', '             WBC    Hb', '11/30 21:37  10.21  11.4', '12/02        12.12  11.5', '11/27  pending (Flu)', '12/05  pending (CBC)'].join('\n');
+  assert.strictEqual(C.trimLab(lab, 3, (md) => md >= '12/03'), '#. Hemogram\nDate        WBC   Hb\n11/30 21:37 10.21 11.4\n12/02       12.12 11.5\n12/05  pending (CBC)');
+});
+
+t('診斷：[Active problem] 與只有 [Diagnosis] 的 free note', () => {
+  assert.strictEqual(C.diagnosisOf('[Active problem]\n#. CAP\n[Underlying disease]\n#. CKD'), '[Active]\n#. CAP\n\n[Underlying]\n#. CKD');
+  assert.strictEqual(C.diagnosisOf('-----[Plans]-----\n[Epididymitis]\n#. Tazocin\n-----[Diagnosis]-----\n#. Epididymitis\n#. CKD'), '#. Epididymitis\n#. CKD');
+});
+
+t('admission note：大標題與 S/O/A/P 變成段落，診斷取 A 段、計畫取 P 段', () => {
+  const adm = C.admNorm('臆斷(Tentative Diagnosis)\nUTI\n醫療需求與治療計畫(Medical Needs and Care Plan)\n*87F, UTI\nA：\n[Active]\n#. UTI\n\n[Underlying]\n#. DM\n\n\nP：\n#. UTI\n. Ceftriaxone\n出院規劃(Discharge Planning)\n管路');
+  assert.strictEqual(C.diagnosisOf(adm), '[Active]\n#. UTI\n\n[Underlying]\n#. DM');
+  assert.strictEqual(C.sections(adm).find((s) => s.h === 'P').lines.join('\n'), '#. UTI\n. Ceftriaxone');
+});
+
+t('「# 問題」當段落標題，「#. 診斷」不算', () => {
+  const b = C.bucket("# AKI & PE\n- Lasix\n# Mycoplasma pneumonia:\n- Cravit\n#. not a header");
+  assert.deepStrictEqual(b.plan, ['[AKI & PE]\n- Lasix', '[Mycoplasma pneumonia]\n- Cravit\n#. not a header']);
+  assert.strictEqual(C.diagnosisOf('[Active]\n# Pneumonia\n# AKI\n[Underlying]\n# HTN'), '[Active]\n# Pneumonia\n# AKI\n\n[Underlying]\n# HTN');
+});
+
+console.log(`${n} tests passed`);

@@ -52,12 +52,13 @@ const ws = (f) => `// ---- src/workspace/${f} ----\n` + R('src/workspace/' + f);
 
 const wsCore = [pnLab, labStructured, ws('his.js')].join('\n');
 const css = 'const PNW_CSS = ' + JSON.stringify(R('src/workspace/view.css')) + ';\n';
-const wsAll = [wsCore, css, ws('view.js'), ws('page.js'), ws('ward.js')].join('\n');
+const handoff = [ws('handoff-core.js'), ws('handoff.js')].join('\n');
+const wsAll = [wsCore, css, ws('view.js'), ws('page.js'), ws('ward.js'), handoff].join('\n');
 // @namespace 沿用拆專案前的值：改掉的話 Tampermonkey 會把它當成另一支腳本，變成重複安裝
 const wsHeader = `// ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.8.2
+// @version      0.9.0
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -70,5 +71,7 @@ fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
 fs.writeFileSync(path.join(__dirname, 'dist/pn-workspace.core.js'), '(() => {\n' + wsCore + '\n})();\n');
 // Console 版包一層 IIFE：重複貼上時才不會撞到上次留下的頂層 const
 fs.writeFileSync(path.join(__dirname, 'dist/pn-workspace.console.js'), '(() => {\n' + wsAll + '\n})();\n');
+// 全病房交班單（病房清單頁）單獨的 console 版：院外經 Citrix 測試時注入，會先收掉上次注入的按鈕
+fs.writeFileSync(path.join(__dirname, 'dist/pn-handoff.console.js'), "(() => {\ndocument.querySelectorAll('#pnw-ho-btn,#pnw-ho-panel').forEach((e) => e.remove());\n" + wsCore + '\n' + handoff + '\n})();\n');
 fs.writeFileSync(path.join(__dirname, 'dist/pn-workspace.user.js'), wsHeader + '(() => {\n' + wsAll + '\n})();\n');
 console.log('built workspace', fs.statSync(path.join(__dirname, 'dist/pn-workspace.user.js')).size, 'bytes');

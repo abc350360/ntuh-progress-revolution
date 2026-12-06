@@ -108,7 +108,7 @@ const PNW_HIS = (() => {
     /* ---------- note 清單與內文 ---------- */
     const NOTE_TYPES = ['progress', 'weekly', 'onservice', 'offservice', 'admission', 'transfer'];
     const NOTE_TITLE = /^\s*(weekly|progress|on.?service|off.?service|transfer|admission)/i;
-    async function notes() {
+    async function notes(limit = 12) {
       const list = await postJson(SVC + 'Notes.asmx/GetMoreData', { jsonstring: JSON.stringify({
         ChartNo: P.chart, AccountNo: P.acct, LoginHospCode: 'T0', LoginEmpNo: '', _OnlyLatestVersion: 'Y', _IsShowWithoutCancel: 'Y',
         SortingType: 'desc', SessionKey: '', PatientClass: '', FullURLTitle: '', _DTStart: P.adm || ymd(new Date((+new Date()) - 30 * DAY)), _DTEnd: ymd(new Date((+new Date()) + DAY)),
@@ -117,7 +117,7 @@ const PNW_HIS = (() => {
       const type = (n) => String(n.NoteType || '').toLowerCase().replace(/[\s_-]+/g, '');
       return list.map((n) => ({ seq: n.CaseSeqNo, ver: n.Version, type: type(n), rawType: n.NoteType, title: dec(n.HandleFullName), ms: tsOf(n.InsertDateTimeFullString) }))
         .filter((n) => Number.isFinite(n.ms) && (NOTE_TYPES.includes(n.type) || (n.type === 'blank' && NOTE_TITLE.test(n.title))))
-        .slice(0, 12);
+        .slice(0, limit);
     }
     async function noteText(n) {
       if (n.type === 'admission') return '';
@@ -142,6 +142,54 @@ const PNW_HIS = (() => {
         } catch (e) { text += '\n\n⚠ PAP 讀取失敗：' + ((e && e.message) || e); }
       }
       return text.replace(/\r/g, '').trim();
+    }
+    /** 一篇 note 拆開的各部分（全病房交班單用）：content、brief、PAP 每列的 problem／assessment／plan；admission note 是 HTML 轉成的文字 */
+    async function noteParts(n) {
+      if (n.type === 'admission') return { content: await noteFull(n), brief: '', pap: [] };
+      const c = await postJson(SVC + 'Notes.asmx/GetNoteContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, StrInDate: P.adm ? P.adm + ' 00:00' : '', HospCode: 'T0', EmpNo: '', Status: '' }), notetype: n.rawType });
+      const out = { content: dec(c && c.Content).replace(/\r/g, ''), brief: dec(c && c.BriefSummary).replace(/\r/g, ''), pap: [] };
+      const m = PAP_METHOD[n.type];
+      if (m) {
+        const pap = await postJson(SVC + 'PAP.asmx/' + m, { jsonstring: JSON.stringify({ AccountNo: P.acct, SeqNo: n.seq, Version: n.ver }), notetype: n.rawType });
+        out.pap = (Array.isArray(pap) ? pap : []).map((r) => ({ problem: (r.Problem || []).map(dec).join('\n').replace(/\r/g, ''), assessment: (r.Assessment || []).map(dec).join('\n').replace(/\r/g, ''), plan: (r.Plan || []).map(dec).join('\n').replace(/\r/g, '') }));
+      }
+      return out;
+    }
+    /** 左上角的筆記：病程頁裡 tblNoteBookList 的每一列，內容用 GetNoteContent 讀（note 清單查不到筆記）。
+     *  只讀：下載病程頁的 HTML 再解析，不在畫面上打開。2026-12-06 在 HIS 看過格式 */
+    async function notebooks() {
+      const { html } = await getHtml(`${base}Ward/InsertProgressNoteContent.aspx?SESSION=${encodeURIComponent(P.SESSION)}&AccountIDSE=${encodeURIComponent(P.acct)}&PersonID=${encodeURIComponent(P.personId)}`);
+      const t = parse(html).getElementById('tblNoteBookList');
+      if (!t) throw new Error('病程頁沒有筆記清單');
+      const rows = [...t.querySelectorAll('tr[caseseqno]')].filter((r) => r.getAttribute('caseseqno'));
+      if (rows.some((r) => r.getAttribute('accountno') !== String(P.acct))) throw new Error('筆記清單與病人不符，已丟棄');
+      const out = [];
+      for (const r of rows) {
+        const cells = [...r.querySelectorAll('td')].filter((c) => !/display:\s*none/i.test(c.getAttribute('style') || '')).map(txt).filter(Boolean);
+        const n = { seq: r.getAttribute('caseseqno'), ver: r.getAttribute('version'), rawType: r.getAttribute('notetype') || 'blank', title: cells[cells.length - 1] || '', ms: tsOf(r.getAttribute('insertdatetime')) };
+        const c = await postJson(SVC + 'Notes.asmx/GetNoteContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, StrInDate: P.adm ? P.adm + ' 00:00' : '', HospCode: 'T0', EmpNo: '', Status: '' }), notetype: n.rawType });
+        n.text = [dec(c && c.Content), dec(c && c.BriefSummary)].filter((s) => s.trim()).join('\n\n').replace(/\r/g, '');
+        out.push(n);
+      }
+      return out.sort((a, b) => b.ms - a.ms);
+    }
+    /** 飲食：Ward/DoctorDietMain.aspx 的現行供餐醫令（和 ntuh-progress-writer 的 batch.js 同一套） */
+    async function diet() {
+      const { html } = await getHtml(`${base}Ward/DoctorDietMain.aspx?SESSION=${encodeURIComponent(P.SESSION)}&PatClass=I&AccountIDSE=${encodeURIComponent(P.acct)}&PersonID=${encodeURIComponent(P.personId)}&Hosp=T0&Seed=&EMRPop=Y`);
+      const tb = parse(html).getElementById('NTUHWeb1_dgValidDietOrder');
+      if (!tb) return [];
+      const dataRows = [...tb.rows].filter((r) => /tableText/i.test(r.className));
+      const isYellow = (r) => /yellow/i.test(r.style.backgroundColor || '') || /yellow/i.test(r.getAttribute('bgcolor') || '');
+      const use = dataRows.some(isYellow) ? dataRows.filter(isYellow) : dataRows;
+      return use.map((r) => {
+        const c = [...r.cells].map(txt);
+        const detail = c[11] || '', parts = [];
+        const get = (re) => ((detail.match(re) || [])[1] || '').trim();
+        const supp = get(/營養品:\s*([^;；]+)/), conc = get(/濃度:\s*([^熱禁營額]+)/), cal = get(/熱量:\s*(\d+)/), salt = get(/額外加鹽:\s*([^禁營;；]+)/), avoid = get(/禁忌:\s*([^;；營]+)/);
+        if (supp) parts.push(supp); if (conc) parts.push('濃度' + conc); if (cal) parts.push('熱量' + cal); if (salt) parts.push('加鹽' + salt); if (avoid) parts.push('禁' + avoid);
+        const line = [(c[2] || '').replace(/\([^)]*管路[^)]*\)/, '').trim(), c[3] || ''].filter(Boolean).join(' ');
+        return line + (parts.length ? ' (' + parts.join(', ') + ')' : '');
+      }).filter(Boolean);
     }
     /** 最新一篇 progress 類 note（含 admission）：{ n, text }，沒有就 null */
     async function latestNote() {
@@ -653,7 +701,7 @@ const PNW_HIS = (() => {
       } finally { fr.remove(); }
     }));
 
-    return { notes, noteText, noteFull, latestNote, pacsList, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
+    return { notes, noteText, noteFull, noteParts, notebooks, diet, latestNote, pacsList, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
   }
 
   return { context, sources, tsOf, dayStart, DAY };

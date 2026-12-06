@@ -1,0 +1,380 @@
+// 病房清單（OpenWard.aspx）的「全病房交班單」：勾好的病人（沒勾就全部）逐一讀 HIS，整理成格式統一的交班單，
+// 複製成 Google Sheet 可以直接貼上的表格（每位一列、A–H 八欄）。只讀資料，不寫病歷。
+// 欄位照使用者 2026/12 交班單的 12/04 版：A 基本資料、B 診斷、C Course、D Condition／影像／其他檢查、E 住院計畫、
+// F Abx／Pathogen、G Lab、H Meds。Course 只有敘述沒有 timeline 的病人，另外產生一份 ChatGPT 指令（去識別），
+// 回覆貼回來後依內容雜湊記在這台電腦，同一段敘述下次不用再送。
+(() => {
+  'use strict';
+  if (!/\/OpenWard\.aspx$/i.test(location.pathname)) return;
+  if (window.top !== window) return;
+  if (document.getElementById('pnw-ho-btn')) return;
+  const HIS = PNW_HIS, C = PNW_HANDOFF_CORE;
+  const DAY = 86400000;
+  const txt = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const md = (ms) => { const d = new Date(ms); return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`; };
+  const hm = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  const fin = Number.isFinite;
+  const SESSION = new URLSearchParams(location.search).get('SESSION') || '';
+  const CACHE = 'pnw.handoff.course';
+  const CACHE_TTL = 60 * DAY;
+
+  /* ---------- 病人清單 ---------- */
+  function personIds() {
+    const pid = {};
+    const ck = document.cookie.split('; ').find((c) => c.startsWith('Page_Session_InPatientPatientListSessionKey=')) || '';
+    ck.slice(ck.indexOf('=') + 1).split('&').forEach((part) => {
+      const i = part.indexOf('=');
+      if (i < 0 || !/^Pat\d+$/.test(part.slice(0, i))) return;
+      let v = part.slice(i + 1).replace(/%u([0-9a-f]{4})/gi, (m, h) => String.fromCharCode(parseInt(h, 16)));
+      try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { /* 保留原字串 */ }
+      const id = (v.split('|')[1] || '').split('_');
+      if (id.length >= 4) pid[id[id.length - 1].trim()] = id.slice(2, -1).join('_').trim();
+    });
+    return pid;
+  }
+  function patients() {
+    const table = document.querySelector('[id$="DataGridAccountList"]');
+    if (!table) throw new Error('找不到病人清單表格');
+    const headRow = [...table.querySelectorAll('tr.tableTitle')].find((r) => r.closest('table') === table);
+    const H = headRow ? [...headRow.cells].map((c) => c.textContent.replace(/\s+/g, '')) : [];
+    const col = (re) => H.findIndex((h) => re.test(h));
+    // 11D 的表頭是縮寫：姓名、性、齡、主治、住院（2026-12-06 看過）
+    const iName = col(/^姓名$/), iSex = col(/^性(?:別)?$/), iAge = col(/^(?:年)?齡$/), iVS = col(/^主治/), iR = col(/^住院(?:醫師)?$|^R$/);
+    const pid = personIds();
+    const rows = [...table.querySelectorAll('tr')].filter((r) => r.closest('table') === table && r.querySelector('[id$="PatChartNo"]'));
+    const checked = rows.filter((r) => r.querySelector('input[type=checkbox]:checked'));
+    return { all: rows.length, list: (checked.length ? checked : rows).map((r) => {
+      const g = (s) => txt(r.querySelector(`[id$="${s}"]`));
+      const cell = (i) => (i >= 0 && r.cells[i] ? txt(r.cells[i]) : '');
+      const acct = ((r.querySelector('[id$="NEWSLabel"]') || { getAttribute: () => '' }).getAttribute('caseno') || '').trim();
+      const sex = cell(iSex);
+      return {
+        name: cell(iName), ward: g('WardLabel'), room: g('RoomLabel'), bed: g('BedLabel'), chart: g('PatChartNo'), acct,
+        personId: pid[acct] || '', adm: (r.innerText.match(/\d{4}\/\d{2}\/\d{2}/) || [''])[0],
+        sex: /^男|^M/i.test(sex) ? 'M' : /^女|^F/i.test(sex) ? 'F' : sex, age: cell(iAge), vs: cell(iVS), r: cell(iR), SESSION,
+      };
+    }), headers: H };
+  }
+
+  /* ---------- 一位病人 ---------- */
+  const STRUCT = ['progress', 'weekly', 'onservice', 'offservice'];
+  const settle = async (p) => { try { return { v: await p }; } catch (e) { return { err: (e && e.message) || String(e) }; } };
+  async function collect(p) {
+    const S = HIS.sources({ ...p, ward: p.ward });
+    const now = (+new Date());
+    const admMs = HIS.tsOf(p.adm + ' 00:00');
+    const labDays = fin(admMs) ? Math.min(45, Math.max(14, Math.ceil((now - admMs) / DAY) + 2)) : 14;
+    const [notes, nb, labs, abx, mar, pacs, pacsList, tubes, vit, diet, orders, pending] = await Promise.all([
+      settle(S.notes(30)), settle(S.notebooks()), settle(S.labs(labDays)), settle(S.abx()), settle(S.mar(now)), settle(S.pacs()), settle(S.pacsList(21)),
+      settle(S.tubes()), settle(S.vitalsOuter()), settle(S.diet()), settle(S.orders()), settle(S.pending()),
+    ]);
+    const list = notes.v || [];
+    const pick = (f) => list.find(f);
+    const latestStruct = pick((n) => STRUCT.includes(n.type));
+    const latestFree = pick((n) => n.type === 'blank');
+    const latestBrief = pick((n) => n.type === 'offservice' || n.type === 'weekly');
+    const adm = pick((n) => n.type === 'admission');
+    const want = [...new Set([latestStruct, latestFree, latestBrief, adm].filter(Boolean))];
+    const parts = new Map();
+    await Promise.all(want.map(async (n) => { const r = await settle(S.noteParts(n)); parts.set(n, r.v || { content: '', brief: '', pap: [], err: r.err }); }));
+    return { p, now, admMs, notes, nb, labs, abx, mar, pacs, pacsList, tubes, vit, diet, orders, pending, latestStruct, latestFree, latestBrief, adm, parts };
+  }
+
+  /* ---------- 整理成八欄 ---------- */
+  const dayNo = (start, now) => Math.round((HIS.dayStart(now) - HIS.dayStart(start)) / DAY) + 1;
+  const numOf = (ms) => { const d = new Date(ms); return (d.getMonth() + 1) * 100 + d.getDate(); };
+  const sec = (name, body) => (String(body || '').trim() ? `[${name}]\n${String(body).trim()}` : '');
+  const join = (...xs) => xs.filter((x) => String(x || '').trim()).join('\n\n');
+  const VASO = /norepinephrine|levophed|epinephrine|bosmin|dopamine|dobutamine|vasopressin|pitressin|milrinone|phenylephrine|terlipressin|glypressin/i;
+  const isVaso = (m) => !/^(?:PO|SL|IH|TOP|EXT)/i.test(m.route || '') && (VASO.test(`${m.name} ${m.generic}`) || m.atc.some((c) => /^C01C[AE]|^H01BA0[14]/.test(c)));
+  // 藥歷的「抗生素」分類也有 Plaquenil 這類抗瘧藥；給藥紀錄有 ATC 時排除 P01B
+  const notAbx = (a, today) => /plaquenil|hydroxychloroquine/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
+  const abxDose = (s) => String(s || '').replace(/\s+(?:keep\b|in\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').trim();
+  // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
+  const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
+  // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
+  const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
+
+  function noteBlob(d, n) {
+    const x = n && d.parts.get(n);
+    if (!x) return { problem: '', ap: '', plan: '', content: '', brief: '' };
+    return { problem: x.pap.map((r) => r.problem).join('\n'), ap: x.pap.map((r) => r.assessment + '\n' + r.plan).join('\n'), plan: x.pap.map((r) => r.plan).join('\n'), assess: x.pap.map((r) => r.assessment).join('\n'), content: x.content, brief: x.brief };
+  }
+
+  function build(d) {
+    const { p, now } = d;
+    const src = [];
+    const S = noteBlob(d, d.latestStruct), F = noteBlob(d, d.latestFree), B = noteBlob(d, d.latestBrief), A = noteBlob(d, d.adm);
+    // 結構化 note 與 free note 取比較新的那篇當「最新 note」
+    const useFree = d.latestFree && (!d.latestStruct || d.latestFree.ms > d.latestStruct.ms) && /\[[A-Za-z]/.test(F.content);
+    // admission note：「S：」「P：」與「臆斷(Tentative Diagnosis)」這些大標題換成段落標題；P 段就是計畫
+    const Aview = C.admNorm(A.content);
+    const aSecs = C.sections(Aview);
+    const admP = ((aSecs.find((s) => s.h === 'P') || aSecs.find((s) => /Care Plan/i.test(s.h)) || { lines: [] }).lines.join('\n')).trim().slice(0, 2500);
+    const L = useFree ? { n: d.latestFree, body: F.content, plan: F.content }
+      : d.latestStruct ? { n: d.latestStruct, body: S.content + '\n' + S.ap, plan: S.plan.trim() ? S.plan : S.ap }
+        : { n: d.adm, body: Aview, plan: admP };
+    const notesB = d.nb.v || [];
+
+    /* A：基本資料 */
+    const colA = [p.ward, p.room, p.bed, p.name, p.chart, p.sex, p.age, p.vs, p.r, p.adm].filter(Boolean).join(' ');
+
+    /* B：診斷 */
+    let colB = '';
+    for (const [label, t] of [['最新 note', S.problem], ['free note', F.content], ['筆記', (notesB.find((n) => /\[Active\]/i.test(n.text)) || {}).text], ['admission note', Aview]]) {
+      const dx = C.diagnosisOf(t || '');
+      if (dx) { colB = dx; src.push('診斷：' + label); break; }
+    }
+    if (!colB && A.content) { const m = A.content.match(/(?:Impression|Diagnosis|Assessment)\s*[:：]?\s*\n([\s\S]{0,1500}?)(?:\n\s*\n\s*(?:Plan|Plans|Treatment)\b|$)/i); if (m) { colB = m[1].trim(); src.push('診斷：admission note Impression'); } }
+
+    /* C：Course */
+    const lists = [], tl = [];
+    for (const n of notesB) {
+      const whole = /time\s*line|course|event/i.test(n.title);
+      const es = C.timelineOf(n.text, now, whole);
+      if (es.length >= 2) { lists.push(es); tl.push(`筆記「${n.title}」`); }
+    }
+    for (const [label, n, body] of [['最新 note', L.n, L.body], ['Weekly/Off-service', d.latestBrief, B.brief + '\n' + B.ap]]) {
+      if (!n) continue;
+      const es = C.timelineOf(body, now, false);
+      const briefEs = label !== '最新 note' ? C.entries(B.brief.split('\n'), now) : [];
+      const all = [...es, ...(briefEs.length >= 3 ? briefEs : [])];
+      if (all.length) { lists.push(all); tl.push(`${label} ${md(n.ms)}`); }
+      if (label === '最新 note') { const te = C.todayEvent(body, n.ms); if (te.length) { lists.push(te); tl.push(`最新 note Today event ${md(n.ms)}`); } }
+    }
+    const scriptEs = C.mergeEntries(lists);
+    // 敘述型：筆記裡的 Course/Summary 段落、Weekly/Off-service 的 Brief summary；都沒有就用 admission note 的病史
+    const narr = [];
+    for (const n of notesB) if (/course|summary|primary/i.test(n.title) && C.isNarrative(n.text)) narr.push(n.text);
+    if (d.latestBrief && B.brief.trim().length > 150 && C.entries(B.brief.split('\n'), now).length < 3) narr.push(B.brief);
+    if (!narr.length && A.content) { const h = C.hpiOf(A.content); if (h.length > 100) narr.push(h); }
+    // 腳本整理得出 3 筆以上、而且最後一筆在最新 note 的一週內，就不用 ChatGPT
+    const lastMs = scriptEs.length ? scriptEs[scriptEs.length - 1].ms : -Infinity;
+    const fresh = scriptEs.length >= 3 && lastMs >= ((L.n && L.n.ms) || now) - 7 * DAY;
+    const narrative = fresh ? '' : narr.join('\n\n').slice(0, 8000).trim();
+
+    /* D：Condition／影像／其他檢查 */
+    const bk = C.bucket(L.body || '');
+    // 各項取最後一筆有量的（同一時間不一定每項都有量）
+    const vits = d.vit.v || [];
+    const lastOf = (f) => [...vits].reverse().find(f);
+    const vT = lastOf((x) => x.temp != null || x.hr), vB = lastOf((x) => x.sys), vO = lastOf((x) => x.spo2);
+    const day24 = vits.filter((x) => x.t > now - DAY && x.temp);
+    const tmax = day24.length ? Math.max(...day24.map((x) => x.temp)) : null;
+    const at = (x) => `(${md(x.t)} ${hm(x.t)})`;
+    const vs = [
+      vT && [vT.temp != null && `T ${vT.temp}`, vT.hr && `P ${vT.hr}`, vT.rr && `R ${vT.rr}`].filter(Boolean).join(' ') + ' ' + at(vT),
+      vB && `BP ${vB.sys}/${vB.dia}${vB.map ? ` (${vB.map})` : ''} ${vB === vT ? '' : at(vB)}`.trim(),
+      vO && `SpO2 ${vO.spo2}%${o2Text(vO.o2) ? ` (${o2Text(vO.o2)})` : ''} ${vO === vT || vO === vB ? '' : at(vO)}`.trim(),
+      tmax != null && tmax >= 37.5 ? `Tmax(24h) ${tmax}` : '',
+    ].filter(Boolean).join('\n');
+    const lastO2 = [...(d.vit.v || [])].reverse().find((x) => o2Text(x.o2));
+    const today = (d.mar.v && d.mar.v.today) || [];
+    const vaso = today.filter(isVaso);
+    const tubes = (d.tubes.v || []).map((t) => `${t.name.replace(/[（(].*$/, '').trim() || t.name}${fin(t.since) ? ` since ${md(t.since)} (D${dayNo(t.since, now)})` : ''}`);
+    const fromNote = (k) => (bk[k] || []).map((s) => s.replace(/^\[[^\]]*\]\n?/, '')).join('\n').trim();
+    const pnRes = labsProcessed(d);
+    const pacsIn = (d.pacs.v || []).filter((x) => x.ms >= Math.max(now - 21 * DAY, (fin(d.admMs) ? d.admMs : 0) - 2 * DAY)).sort((a, b) => a.ms - b.ms);
+    const imgKind = (t) => (/chest|cxr/i.test(t) && !/\bCT\b/i.test(t) ? 'CXR' : /\bCT\b/i.test(t) ? 'CT' : /MR/i.test(t) ? 'MRI' : /echo/i.test(t) ? 'Echo' : /sono|ultra/i.test(t) ? 'Sono' : /KUB|abdomen/i.test(t) ? 'KUB' : 'Image');
+    const img = new Map();
+    for (const x of pacsIn) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${md(x.ms)}> ${x.title}: ${(x.imp || '').slice(0, 300)}`); }
+    for (const x of pnRes ? pnRes.image : []) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${x.md}> ${x.title}: pending`); }
+    const colD = join(
+      sec('V/S', vs),
+      sec('PE', fromNote('pe').slice(0, 800)),
+      sec('O2', [lastO2 && `${md(lastO2.t)} ${o2Text(lastO2.o2)}`, fromNote('o2')].filter(Boolean).join('\n')),
+      sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
+      sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
+      sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
+      ...[...img].map(([k, ls]) => sec(k, ls.join('\n'))),
+      ...(bk.exam || []), ...(bk.code || []),
+    );
+
+    /* E：住院計畫（最新 note 裡不是資料類的段落，照原文） */
+    const pb = C.bucket(L.plan || '');
+    const colE = (pb.plan || []).join('\n\n') || (L.plan && !/\[[A-Za-z]/.test(L.plan) ? L.plan.trim().slice(0, 3000) : '');
+
+    /* F：Abx／Pathogen */
+    const noteAbx = (bk.abx || []).join('\n');
+    const memo = (a) => {
+      const keys = [a.name, (a.generic || '').split(/\s+/)[0]].filter((k) => k && k.length >= 4).map((k) => k.toLowerCase());
+      const line = noteAbx.split('\n').find((l) => keys.some((k) => l.toLowerCase().includes(k)) && l.includes('|'));
+      return line ? line.slice(line.indexOf('|')).trim() : '';
+    };
+    const abxAll = (d.abx.v || []).filter((a) => (a.end == null || !fin(d.admMs) || a.end >= d.admMs - 2 * DAY) && !notAbx(a, today)).sort((a, b) => a.start - b.start);
+    const abxRow = (a) => [a.name, abxDose(a.dose), a.end != null ? `${md(a.start)}-${md(a.end)}` : `${md(a.start)}- D${dayNo(a.start, now)}`, memo(a)];
+    const live = abxAll.filter((a) => a.end == null), ended = abxAll.filter((a) => a.end != null);
+    const abxText = [live.length ? C.align(live.map(abxRow)) : '', ended.length ? C.align(ended.map(abxRow)) : ''].filter(Boolean).join('\n---\n');
+    const admNum = fin(d.admMs) ? numOf(d.admMs - 2 * DAY) : 0;
+    const ord = (n) => Math.floor(n / 100) * 31 + n % 100;
+    const todayOrd = ord(numOf(now));
+    const inAdm = (day) => { const o = ord(day); const a = ord(admNum); return a <= todayOrd ? o >= a && o <= todayOrd + 1 : o >= a || o <= todayOrd + 1; };
+    // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
+    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim());
+    const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
+    const patho = pnRes ? pnRes.pathogen.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7)).map((e) => `<${e.md}> ${e.label}: ${dedupe(e.res)}`) : [];
+    const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
+
+    /* G：Lab */
+    // 整天還沒出結果的「pending」只留近 3 天的（更早的多半是名稱對不上、其實已經有結果）
+    // 最後一列超過 14 天的表不放（交班看不到這麼舊的）
+    const mdOrd = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? ord(+m[1] * 100 + +m[2]) : NaN; };
+    const within = (mdS, n) => { const o = mdOrd(mdS); return !fin(o) || (o <= todayOrd + 1 ? o >= todayOrd - n : o - 372 >= todayOrd - n); };
+    const colG = pnRes && pnRes.lab ? '[Lab]\n' + C.trimLab(pnRes.lab, 3, (x) => within(x, 3), (x) => within(x, 14)) : '';
+
+    /* H：Meds（抗生素放 [Abx]） */
+    const abxList = d.abx.v || [];
+    const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
+    const colH = meds.length ? '[Meds]\n' + C.align(meds.map((m) => [medName(m.name) || m.name, m.dose, m.route, m.freq, fin(m.start) ? `${md(m.start)}-` : ''])) : '';
+
+    const errs = ['notes', 'nb', 'labs', 'abx', 'mar', 'pacs', 'tubes', 'vit', 'diet', 'orders'].filter((k) => d[k].err).map((k) => `${k}: ${d[k].err}`);
+    return { cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+  }
+  function labsProcessed(d) {
+    const sum = d.labs.v && d.labs.v.summary;
+    if (!sum || !window.PNLab) return null;
+    const pacsDays = (d.pacs.v || []).map((x) => ({ day: numOf(x.ms), title: x.title }));
+    const unconfirmed = d.pending.v ? d.pending.v.map((x) => ({ t: x.t, spec: x.spec })) : null;
+    const pacsDone = d.pacsList.v ? d.pacsList.v.map((x) => ({ day: numOf(x.ms), title: x.name })) : null;
+    try { return window.PNLab.process(sum.text || '', '', (d.orders.v && d.orders.v.rows) || [], pacsDays, numOf(d.now), { unconfirmed, pacsDone }); } catch (e) { console.warn('[pnw-handoff] Lab 整理失敗', e); return null; }
+  }
+
+  /* ---------- Course 的暫存（ChatGPT 的回覆） ---------- */
+  function cacheGet() { try { return JSON.parse(localStorage.getItem(CACHE) || '{}') || {}; } catch (e) { return {}; } }
+  function cacheSet(v) {
+    const now = (+new Date());
+    for (const k of Object.keys(v)) if (!(now - v[k].at < CACHE_TTL)) delete v[k];
+    try { localStorage.setItem(CACHE, JSON.stringify(v)); } catch (e) { /* 記不住就下次再問 */ }
+  }
+  function courseOf(r) {
+    const now = (+new Date());
+    if (!r.narrative) return { text: C.courseText(r.scriptEs, r.admMs), how: r.scriptEs.length ? 'script' : 'none' };
+    const hit = cacheGet()[C.hash(r.narrative)];
+    if (hit) {
+      // ChatGPT 的 timeline 和腳本抓到的事件合在一起（同一天內容相近的只留一筆）
+      const gpt = C.entriesFromCourse(hit.text, now);
+      const undated = gpt.filter((e) => e.ms === -Infinity);
+      return { text: C.courseText([...undated, ...C.mergeEntries([gpt.filter((e) => e.ms !== -Infinity), r.scriptEs])], r.admMs), how: 'gpt' };
+    }
+    const head = r.scriptEs.length ? C.courseText(r.scriptEs, r.admMs) + '\n' : '';
+    return { text: head + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
+  }
+
+  /* ---------- 畫面 ---------- */
+  const btn = document.createElement('button');
+  btn.id = 'pnw-ho-btn'; btn.type = 'button';
+  btn.textContent = '全病房交班單';
+  btn.title = '勾好要交班的病人（沒勾就做全部）後按這裡：逐一讀 note、筆記與 HIS 資料，整理成 A–H 八欄，複製後貼到 Google Sheet。只讀資料。';
+  btn.style.cssText = 'position:fixed;left:12px;bottom:104px;z-index:2147483000;padding:7px 12px;border:1px solid #0b6676;border-radius:6px;background:#0f3540;color:#eef5f6;font:600 13px "Segoe UI","Microsoft JhengHei UI",sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.25);cursor:pointer';
+  const panel = document.createElement('div');
+  panel.id = 'pnw-ho-panel'; panel.hidden = true;
+  panel.style.cssText = 'position:fixed;left:12px;bottom:146px;z-index:2147483000;width:460px;max-height:70vh;overflow:auto;padding:12px;border:1px solid #0b6676;border-radius:8px;background:#f6fafb;color:#10262c;font:13px/1.5 "Segoe UI","Microsoft JhengHei UI",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)';
+  let state = null, busy = false;
+  const label = (s) => { btn.textContent = s; };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  async function copyText(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    try { return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); }
+  }
+
+  function needGpt() { return state.rows.filter((r) => r.res && courseOf(r.res).how === 'pending'); }
+  // 給 ChatGPT 的指令：只有代號（P01…）與去識別後的敘述，不帶床號、姓名、病歷號
+  const gptPrompt = () => C.prompt(needGpt().map((r) => ({ key: r.key, text: C.deidentify(r.res.narrative, [r.p.name, r.p.chart]) })));
+  function applyReply(text) {
+    const got = C.parseReply(text);
+    const c = cacheGet(); let n = 0;
+    for (const r of state.rows) if (r.res && r.res.narrative && got[r.key]) { c[C.hash(r.res.narrative)] = { at: (+new Date()), text: got[r.key] }; n++; }
+    cacheSet(c);
+    return n;
+  }
+  function sheetRows() {
+    return state.rows.map((r) => {
+      if (!r.res) return [[r.p.ward, r.p.room, r.p.bed, r.p.name, r.p.chart].join(' '), '', `讀取失敗：${r.err}`, '', '', '', '', ''];
+      const cols = r.res.cols.slice();
+      const c = courseOf(r.res);
+      cols[2] = c.text;
+      return cols;
+    });
+  }
+  function render() {
+    const rows = state.rows, gpt = needGpt();
+    const bad = rows.filter((r) => !r.res).length;
+    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}` : c === 'gpt' ? 'course：ChatGPT（暫存）' : c === 'pending' ? 'course：等 ChatGPT' : 'course：沒有找到'; };
+    panel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>全病房交班單：${rows.length} 位</b><button type="button" data-act="close" style="border:0;background:none;font-size:16px;cursor:pointer" aria-label="關閉">×</button></div>
+      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${gpt.length ? `${gpt.length} 位的 course 只有敘述，要請 ChatGPT 轉成 timeline：` : 'course 都已經是 timeline。'}</p>
+      ${gpt.length ? `<ol style="margin:0 0 8px 18px;padding:0">
+        <li>按 <button type="button" data-act="prompt">複製 ChatGPT 指令（${gpt.length} 位，已去識別）</button>，到 ChatGPT 貼上送出。</li>
+        <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」。</li></ol>
+        <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
+        <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
+      <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
+        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+Shift+V 貼上（只貼值，沿用表格原本的字型）</span></div>
+      <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
+    panel.hidden = false;
+  }
+  panel.addEventListener('click', async (e) => {
+    const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
+    if (!act) return;
+    const msg = (s) => { const el = panel.querySelector('#pnw-ho-msg'); if (el) el.textContent = s; };
+    if (act === 'close') { panel.hidden = true; return; }
+    if (act === 'prompt') {
+      const ok = await copyText(gptPrompt());
+      e.target.textContent = ok ? `已複製 ✓（${needGpt().length} 位）` : '複製失敗，再按一次';
+      return;
+    }
+    if (act === 'apply') {
+      const n = applyReply(panel.querySelector('#pnw-ho-reply').value);
+      render();
+      msg(n ? `已套用 ${n} 位` : '回覆裡沒有找到「### P01」這種代號');
+      return;
+    }
+    if (act === 'copy') {
+      const ok = await copyText(C.tsv(sheetRows()));
+      e.target.textContent = ok ? `已複製 ✓（${state.rows.length} 列）` : '複製失敗，再按一次';
+    }
+  });
+
+  btn.addEventListener('click', async () => {
+    if (busy) return;
+    if (state && panel.hidden) { render(); return; }
+    let pl;
+    try { pl = patients(); } catch (err) { alert(err.message); return; }
+    if (!pl.list.length) { alert('清單上沒有病人'); return; }
+    if (pl.list.length === pl.all && !confirm(`沒有勾選病人，要做全部 ${pl.all} 位嗎？大約需要 ${Math.ceil(pl.all * 6 / 60)} 分鐘。`)) return;
+    await runAll(pl);
+  });
+  async function runAll(pl) {
+    busy = true; panel.hidden = true;
+    const rows = pl.list.map((p, i) => ({ p, key: 'P' + pad2(i + 1) }));
+    const bedKey = (p) => [p.ward, p.room, p.bed].map((x) => (/^\d+$/.test(x) ? x.padStart(4, '0') : String(x).padStart(6, ' '))).join('-');
+    rows.sort((a, b) => bedKey(a.p).localeCompare(bedKey(b.p)));
+    rows.forEach((r, i) => { r.key = 'P' + pad2(i + 1); });
+    let next = 0, done = 0;
+    label(`交班單 0/${rows.length}…`);
+    // 一次兩位，不要一次灌爆院內主機
+    const work = async () => {
+      while (next < rows.length) {
+        const r = rows[next++];
+        try { r.res = build(await collect(r.p)); } catch (err) { r.err = (err && err.message) || String(err); console.warn('[pnw-handoff]', r.p.bed, err); }
+        label(`交班單 ${++done}/${rows.length}…`);
+      }
+    };
+    await Promise.all([work(), work()]);
+    state = { rows, at: (+new Date()), headers: pl.headers };
+    busy = false;
+    label('全病房交班單');
+    render();
+    return state;
+  }
+  document.body.appendChild(btn);
+  document.body.appendChild(panel);
+  // 除錯與院外測試用：run() 不問確認，直接做勾選的（沒勾就全部）病人
+  window.__pnwHandoff = { state: () => state, core: C, collect, build, courseOf, run: () => runAll(patients()), prompt: () => (state ? gptPrompt() : ''), applyReply, sheetRows: () => (state ? sheetRows() : []) };
+})();

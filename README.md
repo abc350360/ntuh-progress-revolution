@@ -75,6 +75,13 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.0（2026-12-06）病房清單的「全病房交班單」：整個病房一次整理成統一格式的交班單，欄位照個人交班單（病人基本資料、診斷、Course、Condition／影像／其他檢查、住院計畫、Abx／Pathogen、Lab、Meds）。
+  - **用法：** OpenWard 左下角「全病房交班單」。有勾病人只做勾的，沒勾就問過後做整個病房。做完按「複製交班單」，到 Google Sheet 點 A2 按 Ctrl+Shift+V 貼上（TSV，多行儲存格用引號包）。
+  - **各家寫法對齊：** free note、結構化 note（連 PAP）、admission note、weekly／off-service 與左上角筆記本都讀。段落標題（`[resp]`、`[O2 demand]`、`[cv]`、`[Cir]`、`[diet]`、`[culture]`…，以及 `==X==`、`<X>`、`# 問題` 等寫法）依別名表歸成同一類（`src/workspace/handoff-core.js` 的 `KIND`）。note 沒寫的 Lab、影像、抗生素、培養、飲食、管路、V/S、升壓藥直接從 HIS 抓。
+  - **Course：** 筆記本或 note 裡有日期條列（Timeline／Event）而且夠新，由腳本直接整理；只有敘述的，交給 ChatGPT 轉成 `- MM/DD 事件`。面板的「複製 ChatGPT 指令」去掉姓名、病歷號、身分證字號，病人以 P01、P02… 代稱；把 ChatGPT 的整段回覆貼回面板按「套用」。轉好的結果依敘述內容的雜湊記在 localStorage（`pnw.handoff.course`），60 天內敘述沒變就不必再送。
+  - **新的讀取（`his.js`，都帶病人識別、只讀）：** `notebooks()` 讀病程頁 HTML 裡的筆記本清單（`#tblNoteBookList`，帳號不符就整份丟掉）再用 `GetNoteContent` 取內容；`noteParts()` 取一篇 note 的內容、Brief summary 與 PAP；`diet()` 讀飲食醫囑（`DoctorDietMain.aspx`）；`notes(limit)` 可指定篇數。
+  - 院外經 Citrix 測試用 `dist/pn-handoff.console.js`（只有資料層＋交班單，會先收掉上次注入的按鈕）。
+  - 驗證：2026-12-06 經 Citrix 在 11D 整個病房（28 位）跑過 console 版，沒有讀取錯誤；Course 9 位由腳本整理、18 位待 ChatGPT、2 位當天入院還沒有 note。用假的回覆測過「套用」。**還沒驗證：** 貼進 Google Sheet 的結果、真的 ChatGPT 回覆、Tampermonkey 版在病房清單上執行。
 - v0.8.2（2026-12-03）[Image] pending 以 PACS 影像清單為準（使用者：實際做了什麼，PACS 會知道）：
   - **新來源：** `ElectronicMedicalReportViewer/PACSImageShowList.aspx?PersonID=…`（病房清單每列的「Pacs」）。表格欄位是病歷號、單號、檢查日（YYYYMMDD）、檢查名稱、儀器；報告還沒發的檢查也在上面。GET、只讀，取近 30 天（`S.pacsList`、`M.pacsList`）。回來的清單沒有這位病人的病歷號就整份丟掉。
   - **規則：**
@@ -110,13 +117,15 @@
 node build.js
 node --check dist/pn-workspace.console.js
 node --test tests/pn-lab.test.js
+node tests/handoff-core.test.js
 ```
 
-產生三個檔案：
+產生四個檔案：
 
 - `dist/pn-workspace.user.js`：Tampermonkey userscript。
 - `dist/pn-workspace.console.js`：同一份程式包成 IIFE，開發時直接注入頁面（重複注入時新版會先收掉舊的那份）。
 - `dist/pn-workspace.core.js`：只有資料層，除錯用。
+- `dist/pn-handoff.console.js`：資料層＋全病房交班單，在病房清單頁注入。
 
 `tests/workspace.browser.js` 在載入完成的模擬病程頁執行，檢查整批 Pathogen、分類、舊 Spu/C pending 更新與重複補入。只接受 localhost 的模擬頁，不能在 HIS 執行。若瀏覽器有已安裝的舊版 userscript，先注入當次建置的 console 版，再重播模擬頁的假資料填入程式，避免測到舊版。
 
@@ -125,6 +134,8 @@ node --test tests/pn-lab.test.js
 - `src/workspace/his.js`：資料層，所有對 HIS 的請求都在這裡，全部是讀取。
 - `src/workspace/view.js`、`view.css`：顯示層，放在 shadow DOM 裡，不碰網路也不碰病歷表單。
 - `src/workspace/page.js`：嵌進病程頁、決定插入到哪個欄位、「補進 [Lab]」。
+- `src/workspace/handoff-core.js`：全病房交班單的純函式（段落分類、日期條列、Lab 裁切、ChatGPT 指令與回覆解析、TSV），不碰網路。
+- `src/workspace/handoff.js`：病房清單的「全病房交班單」按鈕與面板。
 - `prototype/`：最初的版面原型與模擬病程頁，都是假資料。
 
 與其他專案共用的檔案是**複本**，改的時候兩邊都要改：

@@ -240,8 +240,9 @@ const PNW_HANDOFF_CORE = (() => {
       if (m) { g = { name: m[1].trim(), blocks: [], extra: [] }; groups.push(g); continue; }
       if (!g || !line.trim()) continue;
       if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
-      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列
-      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)\b/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
+      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列。
+      // 「12/04  pending  pending  -  2.40」是第一格剛好 pending 的表格列，要留在表裡
+      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
       if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
     }
     for (const gr of groups) {
@@ -259,16 +260,55 @@ const PNW_HANDOFF_CORE = (() => {
     return out.join('\n');
   }
   // 檢驗整理的表格用 2 格欄距、靠左對齊：「所有列在該位置都是空白」的地方就是欄界（表頭第一欄是空白）
-  function rebuild(head, rows, label = 'Date', cell = 0) {
-    if (!rows.length) return '';
-    const w = Math.max(head.length, ...rows.map((r) => r.length));
-    const lines = [head, ...rows];
+  function cutter(lines) {
+    const w = Math.max(...lines.map((l) => l.length));
     const blank = [];
     for (let i = 0; i < w; i++) blank[i] = lines.every((l) => (l[i] || ' ') === ' ');
     const cuts = [0];
     // 欄距至少 2 格；「11/30 21:37」這種日期加時間的標籤中間只有 1 格，不切開
     for (let i = 2; i < w; i++) if (!blank[i] && blank[i - 1] && blank[i - 2]) cuts.push(i);
-    const cut = (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
+    return (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
+  }
+  // 抗藥性基因篩檢（CRE 的 IMP／NDM／VIM／KPC／OXA-48、CTX-M、vanA 等）不放 Lab，搬到 [Pathogen]。
+  // 回傳拿掉那幾欄後的檢驗整理文字（格式不變，給 trimLab 用），和每次的結果 { md, label, res }
+  const RESIST = /^(?:IMP|NDM|VIM|KPC|OXA-?48(?:-like)?|CTX-M|mecA|vanA|vanB)$/i;
+  const NIL = (c) => !c || c === '-';
+  function pullLab(labText, re = RESIST) {
+    const src = String(labText || '').replace(/\r/g, '').split('\n');
+    const out = [], hits = [];
+    for (let i = 0; i < src.length;) {
+      const line = src[i];
+      if (!/^\s+\S/.test(line)) { out.push(line); i++; continue; }
+      // 一張表：空白開頭的表頭，加上後面以日期開頭的列
+      let j = i + 1;
+      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
+      const rows = src.slice(i + 1, j);
+      const cut = cutter([line, ...rows]);
+      const H = cut(line), R = rows.map(cut);
+      const pick = H.map((h, k) => k > 0 && re.test(h));
+      if (!pick.some(Boolean)) { out.push(line, ...rows); i = j; continue; }
+      for (const r of R) {
+        const got = H.map((h, k) => (pick[k] && !NIL(r[k]) ? [h, r[k]] : null)).filter(Boolean);
+        if (!got.length) continue;
+        const vals = [...new Set(got.map((g) => g[1]))];
+        hits.push(vals.length === 1
+          ? { md: r[0].split(/\s/)[0], label: got.map((g) => g[0]).join('/'), res: vals[0] }
+          : { md: r[0].split(/\s/)[0], label: 'Resistance gene', res: got.map((g) => g.join(' ')).join(', ') });
+      }
+      const keepK = H.map((_, k) => k).filter((k) => !pick[k]);
+      const rest = R.filter((r) => keepK.slice(1).some((k) => !NIL(r[k])));
+      if (keepK.length > 1 && rest.length) {
+        const cw = keepK.map((k) => Math.max(dw(H[k]), ...rest.map((r) => dw(r[k] || '-'))));
+        const fmt = (cells) => keepK.map((k, n) => pad(cells[k] || (n ? '-' : ''), cw[n])).join('  ').replace(/\s+$/, '');
+        out.push(fmt(H), ...rest.map(fmt)); // 表頭第一欄是空白，開頭照樣是空格
+      }
+      i = j;
+    }
+    return { lab: out.join('\n'), hits };
+  }
+  function rebuild(head, rows, label = 'Date', cell = 0) {
+    if (!rows.length) return '';
+    const cut = cutter([head, ...rows]);
     const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
     const H = cut(head), R = rows.map((r) => cut(r).map((c, k) => (k ? short(c) : c)));
     const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
@@ -351,6 +391,6 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

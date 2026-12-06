@@ -75,6 +75,11 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.2（2026-12-06）全病房交班單：抗藥性篩檢改放 Pathogen、Lab 的 pending 列修正、Citrix 貼上的做法：
+  - **抗藥性篩檢放 [Pathogen]：** 檢驗整理把 IMP／NDM／VIM／KPC／OXA-48、CTX-M 等基因篩檢放在 Others 表裡；交班單把這幾欄從 Lab 拿掉，改在 F 欄 [Pathogen] 寫一行（例如 `<12/06> IMP/NDM/VIM/CTX-M/KPC/OXA-48-like: Neg`，結果不一樣時逐項列出）。陰性跟其他病原檢驗一樣只留近 7 天。
+  - **Lab 的 pending 列：** 第一格剛好是 pending 的表格列（例如 Renal 的 `12/04  pending  pending  -  2.40`）原本被當成「整天還沒出結果」的單行說明，擠到表格外面；現在只有「日期＋pending（＋括號裡的項目）」整行才算那種說明。
+  - **經 Citrix 只帶純文字：** 2026-12-06 在 Citrix 遠端的病房清單按「複製交班單」，本機剪貼簿只有文字格式（UnicodeText 等），沒有 HTML，貼到本機的 Sheet 會是預設格式。同一天在測試用的 Sheet 試過：格子原本有格式時，只貼純文字會保留格式、只換內容。所以院外用的分頁先把 A–H 欄設成 8pt、靠上、自動換行，F–H 用等寬字型（例如 Roboto Mono，Lab 才對得齊），之後每天複製這個分頁再 Ctrl+V 即可。
+  - **驗證：** 兩項修改都在 Citrix 的 11D 病房清單用真資料跑過（28 位）：Lab 欄不再有基因篩檢欄位，Pathogen 多出對應的行。在院內直接開 Sheet 貼上是否帶格式還沒試。
 - v0.9.1（2026-12-06）全病房交班單貼進 Google Sheet 不用再手動調格式，Lab 精簡：
   - **貼上帶格式：** 「複製交班單」同時放純文字（TSV）與 HTML。在 Google Sheet 點 A2 按一般的 Ctrl+V，會是 8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型（Roboto Mono）；要沿用工作表原本的格式就按 Ctrl+Shift+V。HTML 用 Google Sheet 自己的剪貼簿格式（`<google-sheets-html-origin>`）：2026-12-06 在測試用的 Sheet 試過，沒有這個標記時連續空白會被壓成一格、自動換行也不會套用；儲存格裡的換行要寫成真的換行字元，只寫 `<br>` 會被吃掉。欄寬不會跟著貼上，複製前一天的工作表再貼最省事。
   - **對齊：** 中日韓字（「危」「住」）在等寬字型下算兩格寬，Lab、Abx、Meds 不再因為這些字歪掉。

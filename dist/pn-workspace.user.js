@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.1
+// @version      0.9.2
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -5914,8 +5914,9 @@ const PNW_HANDOFF_CORE = (() => {
       if (m) { g = { name: m[1].trim(), blocks: [], extra: [] }; groups.push(g); continue; }
       if (!g || !line.trim()) continue;
       if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
-      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列
-      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)\b/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
+      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列。
+      // 「12/04  pending  pending  -  2.40」是第一格剛好 pending 的表格列，要留在表裡
+      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
       if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
     }
     for (const gr of groups) {
@@ -5933,16 +5934,55 @@ const PNW_HANDOFF_CORE = (() => {
     return out.join('\n');
   }
   // 檢驗整理的表格用 2 格欄距、靠左對齊：「所有列在該位置都是空白」的地方就是欄界（表頭第一欄是空白）
-  function rebuild(head, rows, label = 'Date', cell = 0) {
-    if (!rows.length) return '';
-    const w = Math.max(head.length, ...rows.map((r) => r.length));
-    const lines = [head, ...rows];
+  function cutter(lines) {
+    const w = Math.max(...lines.map((l) => l.length));
     const blank = [];
     for (let i = 0; i < w; i++) blank[i] = lines.every((l) => (l[i] || ' ') === ' ');
     const cuts = [0];
     // 欄距至少 2 格；「11/30 21:37」這種日期加時間的標籤中間只有 1 格，不切開
     for (let i = 2; i < w; i++) if (!blank[i] && blank[i - 1] && blank[i - 2]) cuts.push(i);
-    const cut = (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
+    return (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
+  }
+  // 抗藥性基因篩檢（CRE 的 IMP／NDM／VIM／KPC／OXA-48、CTX-M、vanA 等）不放 Lab，搬到 [Pathogen]。
+  // 回傳拿掉那幾欄後的檢驗整理文字（格式不變，給 trimLab 用），和每次的結果 { md, label, res }
+  const RESIST = /^(?:IMP|NDM|VIM|KPC|OXA-?48(?:-like)?|CTX-M|mecA|vanA|vanB)$/i;
+  const NIL = (c) => !c || c === '-';
+  function pullLab(labText, re = RESIST) {
+    const src = String(labText || '').replace(/\r/g, '').split('\n');
+    const out = [], hits = [];
+    for (let i = 0; i < src.length;) {
+      const line = src[i];
+      if (!/^\s+\S/.test(line)) { out.push(line); i++; continue; }
+      // 一張表：空白開頭的表頭，加上後面以日期開頭的列
+      let j = i + 1;
+      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
+      const rows = src.slice(i + 1, j);
+      const cut = cutter([line, ...rows]);
+      const H = cut(line), R = rows.map(cut);
+      const pick = H.map((h, k) => k > 0 && re.test(h));
+      if (!pick.some(Boolean)) { out.push(line, ...rows); i = j; continue; }
+      for (const r of R) {
+        const got = H.map((h, k) => (pick[k] && !NIL(r[k]) ? [h, r[k]] : null)).filter(Boolean);
+        if (!got.length) continue;
+        const vals = [...new Set(got.map((g) => g[1]))];
+        hits.push(vals.length === 1
+          ? { md: r[0].split(/\s/)[0], label: got.map((g) => g[0]).join('/'), res: vals[0] }
+          : { md: r[0].split(/\s/)[0], label: 'Resistance gene', res: got.map((g) => g.join(' ')).join(', ') });
+      }
+      const keepK = H.map((_, k) => k).filter((k) => !pick[k]);
+      const rest = R.filter((r) => keepK.slice(1).some((k) => !NIL(r[k])));
+      if (keepK.length > 1 && rest.length) {
+        const cw = keepK.map((k) => Math.max(dw(H[k]), ...rest.map((r) => dw(r[k] || '-'))));
+        const fmt = (cells) => keepK.map((k, n) => pad(cells[k] || (n ? '-' : ''), cw[n])).join('  ').replace(/\s+$/, '');
+        out.push(fmt(H), ...rest.map(fmt)); // 表頭第一欄是空白，開頭照樣是空格
+      }
+      i = j;
+    }
+    return { lab: out.join('\n'), hits };
+  }
+  function rebuild(head, rows, label = 'Date', cell = 0) {
+    if (!rows.length) return '';
+    const cut = cutter([head, ...rows]);
     const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
     const H = cut(head), R = rows.map((r) => cut(r).map((c, k) => (k ? short(c) : c)));
     const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
@@ -6025,7 +6065,7 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -6245,7 +6285,12 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
     const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim());
     const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
-    const patho = pnRes ? pnRes.pathogen.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7)).map((e) => `<${e.md}> ${e.label}: ${dedupe(e.res)}`) : [];
+    // 檢驗整理把抗藥性基因篩檢（IMP／NDM／KPC…）放在 Others 表裡；交班放 [Pathogen]，Lab 不重複
+    const pulled = C.pullLab(pnRes && pnRes.lab);
+    const dayNum = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? +m[1] * 100 + +m[2] : NaN; };
+    const sortOrd = (day) => { const o = ord(day); return o > todayOrd + 1 ? o - 372 : o; };
+    const pathoAll = pnRes ? [...pnRes.pathogen, ...pulled.hits.map((h) => ({ ...h, day: dayNum(h.md) })).filter((h) => fin(h.day))].sort((a, b) => sortOrd(a.day) - sortOrd(b.day)) : [];
+    const patho = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7)).map((e) => `<${e.md}> ${e.label}: ${dedupe(e.res)}`);
     const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
 
     /* G：Lab */
@@ -6255,10 +6300,10 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const within = (mdS, n) => { const o = mdOrd(mdS); return !fin(o) || (o <= todayOrd + 1 ? o >= todayOrd - n : o - 372 >= todayOrd - n); };
     // 每組只留最後一次抽血往前 7 天內的列（最多 3 列）；最後一次抽血超過 14 天就整段不放
     const yOrd = (mdS) => { const o = mdOrd(mdS); return o > todayOrd + 1 ? o - 372 : o; }; // 比今天晚的月日是去年
-    const labDays = pnRes && pnRes.lab ? [...String(pnRes.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
+    const labDays = pnRes && pnRes.lab ? [...String(pulled.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
     const lastDraw = labDays.length ? Math.max(...labDays) : NaN;
     const labTxt = fin(lastDraw) && lastDraw >= todayOrd - 14
-      ? C.trimLab(pnRes.lab, { keep: 3, keepPending: (x) => within(x, 3), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
+      ? C.trimLab(pulled.lab, { keep: 3, keepPending: (x) => within(x, 3), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
       : '';
     const colG = pnRes && pnRes.lab ? '[Lab]\n' + (labTxt || '-') : '';
 
@@ -6368,7 +6413,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
       <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
-        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+V 貼上（帶格式：8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型）。想沿用工作表原本的格式就按 Ctrl+Shift+V。</span></div>
+        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+V 貼上（帶格式：8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型）。想沿用工作表原本的格式就按 Ctrl+Shift+V。經 Citrix 貼到院外的 Sheet 只會帶純文字：先把 A–H 欄設好格式（或複製前一天的分頁），再貼就會沿用。</span></div>
       <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
     panel.hidden = false;
   }

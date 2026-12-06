@@ -145,6 +145,20 @@ t('Lab：日期加時間的標籤不切開、舊的整天 pending 不留', () =>
   assert.strictEqual(C.trimLab(lab, { keepPending: (md) => md >= '12/03' }), 'CBC         WBC   Hb\n11/30 21:37 10.21 11.4\n12/02       12.12 11.5\n12/05 pending (CBC)');
 });
 
+t('Lab：抗藥性基因篩檢搬到 Pathogen，其他欄留在表裡', () => {
+  const lab = ['#. Others', '       IMP  NDM  KPC  Blood Ketone', '12/03  -    -    -    0.2', '12/06  Neg  Neg  Neg  -', '12/04  pending (Ammonia)',
+    '#. Micro', '       IMP  NDM', '12/05  Pos  Neg'].join('\n');
+  const { lab: rest, hits } = C.pullLab(lab);
+  assert.deepStrictEqual(hits, [{ md: '12/06', label: 'IMP/NDM/KPC', res: 'Neg' }, { md: '12/05', label: 'Resistance gene', res: 'IMP Pos, NDM Neg' }]);
+  assert.strictEqual(rest, ['#. Others', '       Blood Ketone', '12/03  0.2', '12/04  pending (Ammonia)', '#. Micro'].join('\n'));
+  assert.strictEqual(C.trimLab(rest), 'Other Blood Ketone\n12/03 0.2\n12/04 pending (Ammonia)');
+});
+
+t('Lab：第一格剛好 pending 的表格列留在表裡', () => {
+  const lab = ['#. Renal & e-', '       BUN      CRE      Mg', '12/03  53.0     3.90     -', '12/04  pending  pending  2.40', '12/04  pending'].join('\n');
+  assert.strictEqual(C.trimLab(lab), 'Renal BUN     CRE     Mg\n12/03 53.0    3.90    -\n12/04 pending pending 2.40\n12/04 pending');
+});
+
 t('診斷：[Active problem] 與只有 [Diagnosis] 的 free note', () => {
   assert.strictEqual(C.diagnosisOf('[Active problem]\n#. CAP\n[Underlying disease]\n#. CKD'), '[Active]\n#. CAP\n\n[Underlying]\n#. CKD');
   assert.strictEqual(C.diagnosisOf('-----[Plans]-----\n[Epididymitis]\n#. Tazocin\n-----[Diagnosis]-----\n#. Epididymitis\n#. CKD'), '#. Epididymitis\n#. CKD');

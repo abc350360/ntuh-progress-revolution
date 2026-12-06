@@ -221,7 +221,14 @@
     // 最後一列超過 14 天的表不放（交班看不到這麼舊的）
     const mdOrd = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? ord(+m[1] * 100 + +m[2]) : NaN; };
     const within = (mdS, n) => { const o = mdOrd(mdS); return !fin(o) || (o <= todayOrd + 1 ? o >= todayOrd - n : o - 372 >= todayOrd - n); };
-    const colG = pnRes && pnRes.lab ? '[Lab]\n' + C.trimLab(pnRes.lab, 3, (x) => within(x, 3), (x) => within(x, 14)) : '';
+    // 每組只留最後一次抽血往前 7 天內的列（最多 3 列）；最後一次抽血超過 14 天就整段不放
+    const yOrd = (mdS) => { const o = mdOrd(mdS); return o > todayOrd + 1 ? o - 372 : o; }; // 比今天晚的月日是去年
+    const labDays = pnRes && pnRes.lab ? [...String(pnRes.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
+    const lastDraw = labDays.length ? Math.max(...labDays) : NaN;
+    const labTxt = fin(lastDraw) && lastDraw >= todayOrd - 14
+      ? C.trimLab(pnRes.lab, { keep: 3, keepPending: (x) => within(x, 3), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
+      : '';
+    const colG = pnRes && pnRes.lab ? '[Lab]\n' + (labTxt || '-') : '';
 
     /* H：Meds（抗生素放 [Abx]） */
     const abxList = d.abx.v || [];
@@ -274,7 +281,21 @@
   const label = (s) => { btn.textContent = s; };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  async function copyText(text) {
+  // html 有給時，剪貼簿同時放純文字與 HTML：Google Sheet 一般 Ctrl+V 用 HTML（帶格式），其他地方用純文字
+  async function copyText(text, html) {
+    if (html) {
+      let done = false;
+      const onCopy = (e) => { e.clipboardData.setData('text/plain', text); e.clipboardData.setData('text/html', html); e.preventDefault(); done = true; };
+      document.addEventListener('copy', onCopy, true);
+      try { document.execCommand('copy'); } catch (e) { /* 改用 Clipboard API */ } finally { document.removeEventListener('copy', onCopy, true); }
+      if (done) return true;
+      try {
+        if (navigator.clipboard && window.ClipboardItem && window.isSecureContext) {
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+          return true;
+        }
+      } catch (e) { /* 退回只複製純文字 */ }
+    }
     try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
     const ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', '');
@@ -315,7 +336,7 @@
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
       <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
-        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+Shift+V 貼上（只貼值，沿用表格原本的字型）</span></div>
+        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+V 貼上（帶格式：8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型）。想沿用工作表原本的格式就按 Ctrl+Shift+V。</span></div>
       <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
     panel.hidden = false;
   }
@@ -336,7 +357,8 @@
       return;
     }
     if (act === 'copy') {
-      const ok = await copyText(C.tsv(sheetRows()));
+      const rows = sheetRows();
+      const ok = await copyText(C.tsv(rows), C.sheetHtml(rows));
       e.target.textContent = ok ? `已複製 ✓（${state.rows.length} 列）` : '複製失敗，再按一次';
     }
   });

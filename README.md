@@ -75,8 +75,13 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.1（2026-12-06）全病房交班單貼進 Google Sheet 不用再手動調格式，Lab 精簡：
+  - **貼上帶格式：** 「複製交班單」同時放純文字（TSV）與 HTML。在 Google Sheet 點 A2 按一般的 Ctrl+V，會是 8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型（Roboto Mono）；要沿用工作表原本的格式就按 Ctrl+Shift+V。HTML 用 Google Sheet 自己的剪貼簿格式（`<google-sheets-html-origin>`）：2026-12-06 在測試用的 Sheet 試過，沒有這個標記時連續空白會被壓成一格、自動換行也不會套用；儲存格裡的換行要寫成真的換行字元，只寫 `<br>` 會被吃掉。欄寬不會跟著貼上，複製前一天的工作表再貼最省事。
+  - **對齊：** 中日韓字（「危」「住」）在等寬字型下算兩格寬，Lab、Abx、Meds 不再因為這些字歪掉。
+  - **Lab：** 不放 DC；組名寫在表頭第一欄（不再另起 `#. Hemogram` 與 `Date` 行），組與組之間不空行；每組只留最後一次抽血往前 7 天內的列（最多 3 列），最後一次抽血超過 14 天就寫 `-`；單格超過 14 個字截短。用 11D 前一次的結果估算，28 位的 Lab 欄共從 1379 行降到約 592 行。
+  - **還沒驗證：** 在真的病房清單按「複製交班單」再貼進 Google Sheet、經 Citrix 複製時 HTML 格式會不會被帶過來、新的 Lab 裁切在真的資料上的結果。
 - v0.9.0（2026-12-06）病房清單的「全病房交班單」：整個病房一次整理成統一格式的交班單，欄位照個人交班單（病人基本資料、診斷、Course、Condition／影像／其他檢查、住院計畫、Abx／Pathogen、Lab、Meds）。
-  - **用法：** OpenWard 左下角「全病房交班單」。有勾病人只做勾的，沒勾就問過後做整個病房。做完按「複製交班單」，到 Google Sheet 點 A2 按 Ctrl+Shift+V 貼上（TSV，多行儲存格用引號包）。
+  - **用法：** OpenWard 左下角「全病房交班單」。有勾病人只做勾的，沒勾就問過後做整個病房。做完按「複製交班單」，到 Google Sheet 點 A2 按 Ctrl+V 貼上（v0.9.1 起帶格式，見上）。
   - **各家寫法對齊：** free note、結構化 note（連 PAP）、admission note、weekly／off-service 與左上角筆記本都讀。段落標題（`[resp]`、`[O2 demand]`、`[cv]`、`[Cir]`、`[diet]`、`[culture]`…，以及 `==X==`、`<X>`、`# 問題` 等寫法）依別名表歸成同一類（`src/workspace/handoff-core.js` 的 `KIND`）。note 沒寫的 Lab、影像、抗生素、培養、飲食、管路、V/S、升壓藥直接從 HIS 抓。
   - **Course：** 筆記本或 note 裡有日期條列（Timeline／Event）而且夠新，由腳本直接整理；只有敘述的，交給 ChatGPT 轉成 `- MM/DD 事件`。面板的「複製 ChatGPT 指令」去掉姓名、病歷號、身分證字號，病人以 P01、P02… 代稱；把 ChatGPT 的整段回覆貼回面板按「套用」。轉好的結果依敘述內容的雜湊記在 localStorage（`pnw.handoff.course`），60 天內敘述沒變就不必再送。
   - **新的讀取（`his.js`，都帶病人識別、只讀）：** `notebooks()` 讀病程頁 HTML 裡的筆記本清單（`#tblNoteBookList`，帳號不符就整份丟掉）再用 `GetNoteContent` 取內容；`noteParts()` 取一篇 note 的內容、Brief summary 與 PAP；`diet()` 讀飲食醫囑（`DoctorDietMain.aspx`）；`notes(limit)` 可指定篇數。

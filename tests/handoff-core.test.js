@@ -75,8 +75,27 @@ t('分段：問題段落進計畫，資料段落分開', () => {
 t('Lab：每張表留最近 3 列，整欄空的拿掉', () => {
   const lab = ['#. Hemogram', '       WBC    Hb    CRP', '11/28  9.1    10.2  -', '11/30  10.21  11.4  14.78', '12/02  12.12  11.5  35.65', '12/04  9.78   10.9  17.92',
     '#. Liver', '       ALT  T-Bil', '11/20  -    1.2', '12/04  8    -', '12/05  pending (Liver)'].join('\n');
-  assert.strictEqual(C.trimLab(lab), ['#. Hemogram', 'Date  WBC   Hb   CRP', '11/30 10.21 11.4 14.78', '12/02 12.12 11.5 35.65', '12/04 9.78  10.9 17.92', '',
-    '#. Liver', 'Date  ALT T-Bil', '11/20 -   1.2', '12/04 8   -', '12/05  pending (Liver)'].join('\n'));
+  assert.strictEqual(C.trimLab(lab), ['CBC   WBC   Hb   CRP', '11/30 10.21 11.4 14.78', '12/02 12.12 11.5 35.65', '12/04 9.78  10.9 17.92',
+    'Liver ALT T-Bil', '11/20 -   1.2', '12/04 8   -', '12/05 pending (Liver)'].join('\n'));
+});
+
+t('Lab：不放 DC、只留指定日期的列、整組沒列就不放、中文字算兩格寬、太長的格子截短', () => {
+  const lab = ['#. DC', '       Lym.', '12/04  12.7',
+    '#. Cardiac', '       TnT          NT-proBNP', '11/29  101.00 (危)  556.00', '12/04  98.40        -',
+    '#. Coagulation', '       PT', '11/14  10.7',
+    '#. Others', '       PCR', '12/03  Mycoplasma pneumoniae(肺炎黴漿菌): Negative'].join('\n');
+  const keepRow = (md) => md >= '12/01';
+  assert.strictEqual(C.trimLab(lab, { keepRow }), ['Cardiac TnT', '12/04   98.40', 'Other PCR', '12/03 Mycoplasma pn…'].join('\n'));
+  assert.strictEqual(C.trimLab(lab, { drop: null }).split('\n').slice(0, 5).join('\n'), ['DC    Lym.', '12/04 12.7', 'Cardiac TnT         NT-proBNP', '11/29   101.00 (危) 556.00', '12/04   98.40       -'].join('\n'));
+  assert.strictEqual(C.dw('(危)'), 4);
+});
+
+t('交班單 HTML：Sheet 剪貼簿格式、換行用真的換行字元、表格欄用等寬字型', () => {
+  const h = C.sheetHtml([['A1', 'x<y\nz', '', '', '', '[Abx]\nBrosym  2 g', '', '']]);
+  assert.ok(h.startsWith('<google-sheets-html-origin>'));
+  assert.ok(h.includes('>x&lt;y\nz</td>'));
+  assert.ok(/font-family:Roboto Mono;[^>]*>\[Abx\]\nBrosym  2 g<\/td>/.test(h));
+  assert.ok(/font-family:Arial;font-size:8pt;wrap-strategy:4/.test(h));
 });
 
 t('ChatGPT：去識別、指令、回覆切回各病人', () => {
@@ -123,7 +142,7 @@ t('admission note 的病史：去掉 #. 過去病史', () => {
 
 t('Lab：日期加時間的標籤不切開、舊的整天 pending 不留', () => {
   const lab = ['#. Hemogram', '             WBC    Hb', '11/30 21:37  10.21  11.4', '12/02        12.12  11.5', '11/27  pending (Flu)', '12/05  pending (CBC)'].join('\n');
-  assert.strictEqual(C.trimLab(lab, 3, (md) => md >= '12/03'), '#. Hemogram\nDate        WBC   Hb\n11/30 21:37 10.21 11.4\n12/02       12.12 11.5\n12/05  pending (CBC)');
+  assert.strictEqual(C.trimLab(lab, { keepPending: (md) => md >= '12/03' }), 'CBC         WBC   Hb\n11/30 21:37 10.21 11.4\n12/02       12.12 11.5\n12/05 pending (CBC)');
 });
 
 t('診斷：[Active problem] 與只有 [Diagnosis] 的 free note', () => {

@@ -5883,30 +5883,47 @@ const PNW_HANDOFF_CORE = (() => {
     return b;
   }
 
-  /* ---------- Lab：每張表只留最近 3 列 ---------- */
-  // keepPending(md)：整天 pending 的那行要不要留；freshBlock(md)：一張表最後一列的日期夠新才留
-  function trimLab(labText, keep = 3, keepPending = () => true, freshBlock = () => true) {
+  /* ---------- 等寬字型下的顯示寬度：中日韓字（「危」「住」）佔兩格 ---------- */
+  const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/;
+  const dw = (s) => { let n = 0; for (const ch of String(s)) n += WIDE.test(ch) ? 2 : 1; return n; };
+  const pad = (s, w) => String(s) + ' '.repeat(Math.max(0, w - dw(s)));
+
+  /* ---------- Lab：交班用的精簡表格 ---------- */
+  // 每組一張表：表頭第一欄寫組名（不另起「#. 組名」與 Date 行），組與組之間不空行。
+  // opt.keep：每張表最多幾列；opt.keepRow(md)：這一列的日期要不要留（例如最後一次抽血前 7 天內）；
+  // opt.keepPending(md)：整天 pending 的那行要不要留；opt.drop：不要的組（預設 DC）；opt.cell：單格最多幾個字
+  const LAB_SHORT = { hemogram: 'CBC', 'renal & e-': 'Renal', coagulation: 'Coag', 'tumor marker': 'Tumor', 'pleural effusion': 'Pleural', pancreas: 'Panc', others: 'Other', thyroid: 'Thyroid' };
+  const labShort = (t) => LAB_SHORT[t.toLowerCase()] || (t.length > 8 ? t.split(/[\s&,(]/)[0].slice(0, 8) : t);
+  function trimLab(labText, opt = {}) {
+    const { keep = 3, keepRow = () => true, keepPending = () => true, drop = /^DC$/i, cell = 14 } = opt;
     const out = [];
     const groups = [];
     let g = null;
     for (const line of String(labText || '').replace(/\r/g, '').split('\n')) {
       const m = line.match(/^#\.\s*(.+?):?\s*$/);
-      if (m) { g = { title: line.trim(), blocks: [], extra: [] }; groups.push(g); continue; }
+      if (m) { g = { name: m[1].trim(), blocks: [], extra: [] }; groups.push(g); continue; }
       if (!g || !line.trim()) continue;
       if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
       // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列
-      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)\b/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim()); continue; }
+      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)\b/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
       if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
     }
     for (const gr of groups) {
-      const tables = gr.blocks.filter((b) => b.rows.length && freshBlock(b.rows[b.rows.length - 1].trim().split(/\s/)[0])).map((b) => rebuild(b.head, b.rows.slice(-keep))).filter(Boolean);
+      if (drop && drop.test(gr.name)) continue;
+      const label = labShort(gr.name);
+      // 組名放在第一張還有資料的表（寬的組會拆成兩張表，例如 A gas、Urine）
+      const tables = [];
+      for (const b of gr.blocks) {
+        const t = rebuild(b.head, b.rows.filter((r) => keepRow(r.trim().split(/\s/)[0])).slice(-keep), tables.length ? '' : label, cell);
+        if (t) tables.push(t);
+      }
       if (!tables.length && !gr.extra.length) continue;
-      out.push([gr.title, ...tables, ...gr.extra].join('\n'));
+      out.push(...tables, ...gr.extra.map((x) => (tables.length ? x : `${label} ${x}`)));
     }
-    return out.join('\n\n');
+    return out.join('\n');
   }
   // 檢驗整理的表格用 2 格欄距、靠左對齊：「所有列在該位置都是空白」的地方就是欄界（表頭第一欄是空白）
-  function rebuild(head, rows) {
+  function rebuild(head, rows, label = 'Date', cell = 0) {
     if (!rows.length) return '';
     const w = Math.max(head.length, ...rows.map((r) => r.length));
     const lines = [head, ...rows];
@@ -5916,20 +5933,23 @@ const PNW_HANDOFF_CORE = (() => {
     // 欄距至少 2 格；「11/30 21:37」這種日期加時間的標籤中間只有 1 格，不切開
     for (let i = 2; i < w; i++) if (!blank[i] && blank[i - 1] && blank[i - 2]) cuts.push(i);
     const cut = (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
-    const H = cut(head), R = rows.map(cut);
+    const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
+    const H = cut(head), R = rows.map((r) => cut(r).map((c, k) => (k ? short(c) : c)));
     const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
     const cols = H.map((_, k) => k).filter((k) => keepCol[k]);
-    const cw = cols.map((k) => Math.max((k === 0 ? 'Date' : H[k]).length, ...R.map((r) => (r[k] || '-').length)));
-    const line = (cells) => cols.map((k, j) => (cells[k] || (j ? '-' : '')).padEnd(cw[j])).join(' ').replace(/\s+$/, '');
-    return [line(H.map((h, k) => (k === 0 ? 'Date' : h))), ...R.map(line)].join('\n');
+    if (cols.length < 2) return '';
+    const H2 = H.map((h, k) => (k === 0 ? label : h));
+    const cw = cols.map((k) => Math.max(dw(H2[k]), ...R.map((r) => dw(r[k] || '-'))));
+    const line = (cells) => cols.map((k, j) => pad(cells[k] || (j ? '-' : ''), cw[j])).join(' ').replace(/\s+$/, '');
+    return [line(H2), ...R.map(line)].join('\n');
   }
 
   /* ---------- 對齊的小表格（Abx、Meds） ---------- */
   function align(rows) {
     const n = Math.max(0, ...rows.map((r) => r.length));
     const w = [];
-    for (let k = 0; k < n - 1; k++) w[k] = Math.max(...rows.map((r) => String(r[k] || '').length));
-    return rows.map((r) => r.map((c, k) => (k < r.length - 1 ? String(c || '').padEnd(w[k]) : String(c || ''))).join(' ').replace(/\s+$/, '')).join('\n');
+    for (let k = 0; k < n - 1; k++) w[k] = Math.max(...rows.map((r) => dw(r[k] || '')));
+    return rows.map((r) => r.map((c, k) => (k < r.length - 1 ? pad(c || '', w[k]) : String(c || ''))).join(' ').replace(/\s+$/, '')).join('\n');
   }
 
   /* ---------- ChatGPT ---------- */
@@ -5981,7 +6001,21 @@ const PNW_HANDOFF_CORE = (() => {
   const tsvCell = (s) => { const t = String(s == null ? '' : s).replace(/\r/g, '').replace(/\t/g, '    ').replace(/\s+$/, ''); return /["\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   const tsv = (rows) => rows.map((r) => r.map(tsvCell).join('\t')).join('\n');
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv };
+  /* ---------- 同一份內容的 HTML：用 Google Sheet 自己的剪貼簿格式 ---------- */
+  // 一般 Ctrl+V 貼上就帶格式：靠上、自動換行、字小一點，表格欄（Abx、Lab、Meds）用等寬字型才對得齊。
+  // 2026-12-06 在 Google Sheet 試過：要有 <google-sheets-html-origin> 才會保留連續空白，
+  // 儲存格裡的換行要寫成真正的換行字元（只寫 <br> 會被吃掉）。
+  const SHEET_FONT = 'Arial', SHEET_MONO = 'Roboto Mono';
+  function sheetHtml(rows, opt = {}) {
+    const { size = 8, mono = [5, 6, 7] } = opt;
+    const esc = (s) => String(s == null ? '' : s).replace(/\r/g, '').replace(/\s+$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const td = (s, k) => `<td style="vertical-align:top;font-family:${mono.includes(k) ? SHEET_MONO : SHEET_FONT};font-size:${size}pt;wrap-strategy:4;white-space:normal;word-wrap:break-word;">${esc(s)}</td>`;
+    return '<google-sheets-html-origin><style type="text/css"><!--td {border: 1px solid #cccccc;overflow: hidden;padding: 2px 3px 2px 3px;vertical-align: top;}br {mso-data-placement:same-cell;}--></style>'
+      + `<table xmlns="http://www.w3.org/1999/xhtml" cellspacing="0" cellpadding="0" dir="ltr" border="1" style="table-layout:fixed;font-size:${size}pt;font-family:${SHEET_FONT};width:0px;border-collapse:collapse;border:none" data-sheets-root="1"><tbody>`
+      + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
+  }
+
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -6209,7 +6243,14 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     // 最後一列超過 14 天的表不放（交班看不到這麼舊的）
     const mdOrd = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? ord(+m[1] * 100 + +m[2]) : NaN; };
     const within = (mdS, n) => { const o = mdOrd(mdS); return !fin(o) || (o <= todayOrd + 1 ? o >= todayOrd - n : o - 372 >= todayOrd - n); };
-    const colG = pnRes && pnRes.lab ? '[Lab]\n' + C.trimLab(pnRes.lab, 3, (x) => within(x, 3), (x) => within(x, 14)) : '';
+    // 每組只留最後一次抽血往前 7 天內的列（最多 3 列）；最後一次抽血超過 14 天就整段不放
+    const yOrd = (mdS) => { const o = mdOrd(mdS); return o > todayOrd + 1 ? o - 372 : o; }; // 比今天晚的月日是去年
+    const labDays = pnRes && pnRes.lab ? [...String(pnRes.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
+    const lastDraw = labDays.length ? Math.max(...labDays) : NaN;
+    const labTxt = fin(lastDraw) && lastDraw >= todayOrd - 14
+      ? C.trimLab(pnRes.lab, { keep: 3, keepPending: (x) => within(x, 3), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
+      : '';
+    const colG = pnRes && pnRes.lab ? '[Lab]\n' + (labTxt || '-') : '';
 
     /* H：Meds（抗生素放 [Abx]） */
     const abxList = d.abx.v || [];
@@ -6262,7 +6303,21 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
   const label = (s) => { btn.textContent = s; };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  async function copyText(text) {
+  // html 有給時，剪貼簿同時放純文字與 HTML：Google Sheet 一般 Ctrl+V 用 HTML（帶格式），其他地方用純文字
+  async function copyText(text, html) {
+    if (html) {
+      let done = false;
+      const onCopy = (e) => { e.clipboardData.setData('text/plain', text); e.clipboardData.setData('text/html', html); e.preventDefault(); done = true; };
+      document.addEventListener('copy', onCopy, true);
+      try { document.execCommand('copy'); } catch (e) { /* 改用 Clipboard API */ } finally { document.removeEventListener('copy', onCopy, true); }
+      if (done) return true;
+      try {
+        if (navigator.clipboard && window.ClipboardItem && window.isSecureContext) {
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
+          return true;
+        }
+      } catch (e) { /* 退回只複製純文字 */ }
+    }
     try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* 改用舊方法 */ }
     const ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', '');
@@ -6303,7 +6358,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
       <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
-        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+Shift+V 貼上（只貼值，沿用表格原本的字型）</span></div>
+        <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+V 貼上（帶格式：8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型）。想沿用工作表原本的格式就按 Ctrl+Shift+V。</span></div>
       <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
     panel.hidden = false;
   }
@@ -6324,7 +6379,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       return;
     }
     if (act === 'copy') {
-      const ok = await copyText(C.tsv(sheetRows()));
+      const rows = sheetRows();
+      const ok = await copyText(C.tsv(rows), C.sheetHtml(rows));
       e.target.textContent = ok ? `已複製 ✓（${state.rows.length} 列）` : '複製失敗，再按一次';
     }
   });

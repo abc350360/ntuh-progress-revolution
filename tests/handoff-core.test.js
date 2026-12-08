@@ -26,9 +26,11 @@ t('行首日期的各種寫法', () => {
   assert.strictEqual(C.headDate('12/03 18:15').rest, '18:15');
 });
 
-t('沒寫年份的日期：12 月看到 1 月是明年以前不會發生，看到 11 月是今年', () => {
+t('沒寫年份的日期：比今天晚兩天以上的是去年（過去病史），11 月是今年', () => {
   assert.strictEqual(new Date(C.msOf(11, 20, now)).getFullYear(), 2026);
-  assert.strictEqual(new Date(C.msOf(12, 30, now)).getFullYear(), 2026);
+  assert.strictEqual(new Date(C.msOf(12, 7, now)).getFullYear(), 2026);
+  assert.strictEqual(new Date(C.msOf(12, 16, now)).getFullYear(), 2025);
+  assert.strictEqual(new Date(C.msOf(12, 30, now)).getFullYear(), 2025);
   const jan = new Date(2027, 0, 3).getTime();
   assert.strictEqual(new Date(C.msOf(12, 28, jan)).getFullYear(), 2026);
 });
@@ -143,6 +145,15 @@ t('admission note 的病史：去掉 #. 過去病史', () => {
 t('Lab：日期加時間的標籤不切開、舊的整天 pending 不留', () => {
   const lab = ['#. Hemogram', '             WBC    Hb', '11/30 21:37  10.21  11.4', '12/02        12.12  11.5', '11/27  pending (Flu)', '12/05  pending (CBC)'].join('\n');
   assert.strictEqual(C.trimLab(lab, { keepPending: (md) => md >= '12/03' }), 'CBC         WBC   Hb\n11/30 21:37 10.21 11.4\n12/02       12.12 11.5\n12/05 pending (CBC)');
+});
+
+t('timeline 後面另寫的敘述段落不接進最後一筆', () => {
+  const long = 'The CVC was removed on 10/14 due to lack of further indication. Increased sputum production with rhonchi was noted on 10/15 without respiratory distress.';
+  const lines = ['- 11/25 Insomnia', '- 11/26 Suspected ileus > NPO, IVF', '  CT: mild hydronephrosis', '', 'After admission, intensive PT/OT/ST programs were initiated.',
+    'Medical:', long, 'PT:', 'Muscle strength improved.', '- 11/27 Foley insertion', '> removed later', '- 11/28 on Tazocin', '#. Mycoplasma pneumonia, on Cravit', '#. Hypertension'];
+  const es = C.entries ? C.entries(lines, new Date(2026, 11, 8).getTime()) : null;
+  const got = (es || C.timelineOf('[Course]\n' + lines.join('\n'), new Date(2026, 11, 8).getTime(), true)).map((e) => `${e.md} ${e.text}`);
+  assert.deepStrictEqual(got, ['11/25 Insomnia', '11/26 Suspected ileus > NPO, IVF; CT: mild hydronephrosis', '11/27 Foley insertion; → removed later', '11/28 on Tazocin']);
 });
 
 t('Lab：抗藥性基因篩檢搬到 Pathogen，其他欄留在表裡', () => {

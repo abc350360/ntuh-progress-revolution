@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.2
+// @version      0.9.3
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -5747,11 +5747,12 @@ const PNW_HANDOFF_CORE = (() => {
       return { mo, d, dx: dx ? String(dRaw).toUpperCase() : '', mo2: mo2 || 0, d2: d2 ? +d2 : 0, rest: String(rest || '').trim() };
     }
   }
-  /** 沒寫年份的月日：取離 now 最近、而且不超過 now 後 30 天的那一年 */
+  /** 沒寫年份的月日：取不超過 now 後兩天的最近那一年 */
   function msOf(mo, d, now) {
     const y = new Date(now).getFullYear();
     let t = new Date(y, mo - 1, d).getTime();
-    if (t > now + 30 * DAY) t = new Date(y - 1, mo - 1, d).getTime();
+    // course 記的是已經發生的事：比今天晚兩天以上的月日是去年（例如 12 月看到過去病史的「12/16 化療」）
+    if (t > now + 2 * DAY) t = new Date(y - 1, mo - 1, d).getTime();
     return t;
   }
   const mdText = (h) => (h.dx ? `${pad2(h.mo)}/${h.dx}` : `${pad2(h.mo)}/${pad2(h.d)}`) + (h.mo2 ? `–${pad2(h.mo2)}/${pad2(h.d2)}` : '');
@@ -5763,12 +5764,22 @@ const PNW_HANDOFF_CORE = (() => {
    * 沒有日期、出現在第一筆之前的行不收。回傳 [{ ms, md, text }]
    */
   const indentOf = (l) => (String(l).match(/^[ \t]*/)[0].replace(/\t/g, '    ')).length;
+  // 續行：比日期行縮排深、或 > → - 開頭；緊接在下面（沒空行）的短行也算。
+  // 空行後頂格的句子、「Medical:」「PT:」這種小標、超過 150 字的長段落都是 timeline 後面另寫的敘述，不接
+  const isCont = (raw, cur, gap) => {
+    const t = raw.trim();
+    if (/^#/.test(t)) return false; // 「#. 診斷」：問題清單，不是這一筆的內容
+    if (indentOf(raw) >= cur.indent + 2 || /^(?:>|→|[-‧•*]\s)/.test(t)) return t.length <= 300;
+    if (gap || t.length > 150) return false;
+    return !/^[A-Za-z][\w /&.-]{0,30}[:：]$/.test(t);
+  };
   function entries(lines, now) {
     const out = [];
-    let cur = null;
+    let cur = null, gap = false;
     for (const raw of lines) {
-      if (!raw.trim()) continue;
+      if (!raw.trim()) { gap = true; continue; }
       if (/^\s*[=\-~_*]{3,}\s*$/.test(raw)) continue;
+      const wasGap = gap; gap = false;
       const h = headDate(raw);
       // 比這一筆的日期行縮排更深的行算續行，即使它也是日期開頭（「1117 …」底下的「     11/13 broncho …」）
       if (h && (h.rest || h.mo2) && !(cur && indentOf(raw) >= cur.indent + 3)) {
@@ -5776,7 +5787,9 @@ const PNW_HANDOFF_CORE = (() => {
         out.push(cur);
         continue;
       }
-      if (cur) { const c = cleanCont(raw); if (c) cur.text = cur.text ? `${cur.text}; ${c}` : c; }
+      if (!cur) continue;
+      if (!isCont(raw, cur, wasGap)) { cur = null; continue; } // 敘述開始：到下一個日期行之前都不接
+      const c = cleanCont(raw); if (c) cur.text = cur.text ? `${cur.text}; ${c}` : c;
     }
     return out.map((e) => ({ ms: e.ms, md: e.md, text: e.text.replace(/\s*[=]{3,}\s*$/, '').replace(/\s+/g, ' ').replace(/^[:：,;\s]+/, '').trim() })).filter((e) => e.text);
   }

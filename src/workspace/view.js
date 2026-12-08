@@ -110,9 +110,12 @@ const PNW_VIEW = (() => {
         if (!cx.length) return;
         const hit = byNo.get(p.no);
         if (hit) { hit.pend = cx.map((x) => x.name); if (hit.status !== 'grown') hit.status = 'pending'; return; }
-        list.push({ id: 'p' + i, t: p.t, spec: p.spec, short: shortSpec(p.spec), status: 'pending', e: null, pend: cx.map((x) => x.name) });
+        list.push({ id: 'p' + i, no: p.no, t: p.t, spec: p.spec, short: shortSpec(p.spec), status: 'pending', e: null, pend: cx.map((x) => x.name) });
       });
-      return list.filter((c) => fin(c.t)).sort((a, b) => b.t - a.t);
+      // 入院前 7 天以前、到現在還沒出的（前一次住院的 TB 培養這類）不列，和 [Pathogen] 同一個規則
+      const am = String(M.P && M.P.adm || '').match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+      const cut = am ? new Date(+am[1], +am[2] - 1, +am[3]).getTime() - 7 * DAY : NaN;
+      return list.filter((c) => fin(c.t) && !(fin(cut) && c.t < cut && c.status === 'pending')).sort((a, b) => b.t - a.t);
     }
     function isolates() {
       const by = new Map();
@@ -856,11 +859,14 @@ const PNW_VIEW = (() => {
       const grown = C.filter((c) => c.status === 'grown');
       const quiet = C.filter((c) => c.status === 'ng' && !c.pend.length);
       // 整批 Pathogen 和下方「病原檢驗」共用同一份結果，沒有培養時也能插入。
-      let ptests = [];
+      // pall：檢驗帳本整理好的 [Pathogen] 各行（B/C 各部位一行、GS 與培養分開…），插入用的文字都從這裡來，
+      // 和「補進 [Pathogen]」、全病房交班單同一個格式。ptests 是其中不是培養的（下方「病原檢驗」清單）
+      let pall = [];
       try {
         const d = new Date(now());
-        if (window.PNLab && M.labs && M.labs.summary) ptests = window.PNLab.process(M.labs.summary.text || '', '', (M.orders && M.orders.rows) || [], [], (d.getMonth() + 1) * 100 + d.getDate()).pathogen.filter((e) => !/\/C\b|^Cul$/.test(e.label));
+        if (window.PNLab && M.labs && M.labs.summary) pall = window.PNLab.process(M.labs.summary.text || '', '', (M.orders && M.orders.rows) || [], [], (d.getMonth() + 1) * 100 + d.getDate(), { ledger: M.ledger ? M.ledger() : null }).pathogen;
       } catch (e) { /* 這一小段出錯不影響其他內容 */ }
+      const ptests = pall.filter((e) => !/\/C\b|^Cul$/.test(e.label));
       const label = (c) => esc(c.short);
       const cxNote = (c) => {
         const day = md(c.t);
@@ -871,11 +877,20 @@ const PNW_VIEW = (() => {
       };
       const ISO = isolates();
       const live = (M.abx || []).filter((a) => a.end == null);
-      const pathogenText = () => [
-        ...C.filter((c) => c.t > now() - 7 * DAY).map((c) => ({ day: md(c.t), text: cxNote(c) })),
-        ...ptests.map((e) => ({ day: e.md, text: `<${e.md}> ${e.label}: ${e.res}` })),
-      ].sort((a, b) => a.day.localeCompare(b.day)).map((e) => e.text).join('\n');
-      let h = secOpen('cx', '培養與藥敏', `<span class="tag pending">${pending.length} 份未發</span><span class="tag grown">${grown.length} 份有長</span><span class="sp"></span>${C.length || ptests.length ? insBtn(pathogenText, '[Pathogen] 近 7 天的培養與已載入的病原檢驗', 'Pathogen') : ''}`);
+      // 藥敏：接在同一個檢體單號那一行底下（B/C 併成一行時，各套的藥敏都接在那一行下面，重複的只寫一次）
+      const sensOf = (no) => {
+        const nos = String(no || '').split(',').filter(Boolean);
+        const out = (M.micro || []).filter((m) => m.no && nos.includes(m.no)).flatMap((m) => m.sens.map((s) => { const pick = (k) => s.list.filter((x) => x.sir === k).map((x) => x.drug); return `  ${orgAbbr(s.org)}: S ${pick('S').join(', ') || '-'}; R ${pick('R').join(', ') || '-'}`; }));
+        return [...new Set(out)];
+      };
+      const pLine = (e) => [`<${e.md}> ${e.label}: ${e.res}`, ...sensOf(e.no)].join('\n');
+      const OPEN_RES = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i;
+      const recentDays = new Set(Array.from({ length: 8 }, (_, i) => { const t = new Date(now() - i * DAY); return (t.getMonth() + 1) * 100 + t.getDate(); }));
+      // 整批：近 7 天的結果，和還沒出的（pending、not collected…）
+      const pathogenText = () => pall.filter((e) => recentDays.has(e.day) || OPEN_RES.test(String(e.res))).map(pLine).join('\n');
+      // 單一培養列的插入：帳本裡包含這個檢體單號的那一行（例如同一天的 B/C 整行）；對不到才用單檢體的寫法
+      const rowNote = (c) => { const no = (c.e && c.e.no) || c.no; const e = no && pall.find((x) => String(x.no || '').split(',').includes(no) && /\/C\b/.test(x.label)); return e ? pLine(e) : cxNote(c); };
+      let h = secOpen('cx', '培養與藥敏', `<span class="tag pending">${pending.length} 份未發</span><span class="tag grown">${grown.length} 份有長</span><span class="sp"></span>${C.length || ptests.length ? insBtn(pathogenText, '[Pathogen] 近 7 天的結果與還沒出的（和補進 [Pathogen] 同一個格式）', 'Pathogen') : ''}`);
       h += stateNote('labs', '培養報告') + stateNote('pending', '未發送檢驗進度');
       if (live.length && ISO.length) {
         h += '<div class="cover">';
@@ -914,7 +929,7 @@ const PNW_VIEW = (() => {
         }
         const stain = c.e && c.e.stain.length ? `<span class="dose stain">染色 ${esc(c.e.stain.join('、'))}</span>` : '';
         const isNew = c.e && fin(c.e.reported) && c.e.reported > B ? '<i class="dot-new" title="上一篇之後才發的報告"></i>' : '';
-        return `<li class="row" id="cx-${c.id}">${tag}<span class="main" title="${esc(c.spec)}">${mid}${isNew}${stain}</span><span class="sub">${md(c.t)} ${hm(c.t)}</span>${insBtn(() => cxNote(c), `${md(c.t)} ${c.short}`)}</li>`;
+        return `<li class="row" id="cx-${c.id}">${tag}<span class="main" title="${esc(c.spec)}">${mid}${isNew}${stain}</span><span class="sub">${md(c.t)} ${hm(c.t)}</span>${insBtn(() => rowNote(c), `${md(c.t)} ${c.short}`)}</li>`;
       };
       if (pending.length) h += `<div class="sub-h">未發報告<span>${pending.length} 份</span></div><ul>${pending.map(cxRow).join('')}</ul>`;
       if (grown.length) h += `<div class="sub-h">有長<span>${grown.length} 份</span></div><ul>${grown.map(cxRow).join('')}</ul>`;

@@ -18,6 +18,13 @@ if (!lab.includes(FT)) throw new Error('lab-summary.user.js 結構改變，找�
 const labStructured = '// ---- vendor: NTUH-helper lab-summary.user.js（去掉進入點，匯出文字與結構化資料） ----\n'
   + lab.slice(start, cut).replace(FT, 'let __pnwCap = null;\n    ' + FT + '\n        __pnwCap = { dates, data, specialGroups };')
   + `    window.PNLabSummary = {
+        // 檢驗帳本用：項目名正規化成表格欄位名、欄位屬於哪一組、菌名與結果的縮寫
+        names: {
+            normalize: (raw) => normalizeName(String(raw || '')),
+            groupOf: (col) => { const g = BLOOD_GROUPS.find(([, a, b]) => a.includes(col) || b.includes(col)); return g ? g[0] : 'Others'; },
+            abbrGenus: (t) => abbrGenus(String(t || '')),
+            abbrValue: (t) => abbrValue(String(t || '')),
+        },
         compute: (doc) => withOutputPref(OUTPUT_COMPACT, () => computeReport(VIEW_TABLE, doc)),
         structured: (doc, sex) => {
             __pnwCap = null;
@@ -50,7 +57,8 @@ const labStructured = '// ---- vendor: NTUH-helper lab-summary.user.js（去掉�
 const pnLab = '// ---- src/pn-lab.js ----\n' + R('src/pn-lab.js');
 const ws = (f) => `// ---- src/workspace/${f} ----\n` + R('src/workspace/' + f);
 
-const wsCore = [pnLab, labStructured, ws('his.js')].join('\n');
+const ledger = '// ---- src/lab-ledger.js ----\n' + R('src/lab-ledger.js');
+const wsCore = [pnLab, ledger, labStructured, ws('his.js')].join('\n');
 const css = 'const PNW_CSS = ' + JSON.stringify(R('src/workspace/view.css')) + ';\n';
 const handoff = [ws('handoff-core.js'), ws('handoff.js')].join('\n');
 const wsAll = [wsCore, css, ws('view.js'), ws('page.js'), ws('ward.js'), handoff].join('\n');
@@ -58,7 +66,7 @@ const wsAll = [wsCore, css, ws('view.js'), ws('page.js'), ws('ward.js'), handoff
 const wsHeader = `// ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.3
+// @version      0.9.4
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*

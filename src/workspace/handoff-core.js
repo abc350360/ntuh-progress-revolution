@@ -255,7 +255,7 @@ const PNW_HANDOFF_CORE = (() => {
       if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
       // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列。
       // 「12/04  pending  pending  -  2.40」是第一格剛好 pending 的表格列，要留在表裡
-      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
+      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
       if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
     }
     for (const gr of groups) {
@@ -294,7 +294,7 @@ const PNW_HANDOFF_CORE = (() => {
       if (!/^\s+\S/.test(line)) { out.push(line); i++; continue; }
       // 一張表：空白開頭的表頭，加上後面以日期開頭的列
       let j = i + 1;
-      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
+      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
       const rows = src.slice(i + 1, j);
       const cut = cutter([line, ...rows]);
       const H = cut(line), R = rows.map(cut);

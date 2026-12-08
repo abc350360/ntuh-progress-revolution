@@ -12,7 +12,15 @@
 - Amylase（AMY）與 lipase（Lip）在血液 Lab 自成 `Pancreas`；體液的 AMY 留在原檢體分組。Blood gas 醫囑依當日 `A gas`／`V gas` 的血氣欄位比對，Lactic acid 對應 `LA`；有結果時不再另列 `Others pending`，明確指定動脈／靜脈的醫囑仍分開比對。
 - 糞便潛血（Occult blood／Stool O.B.）的 pending 放在 `Stool`。常常隔天才留到檢體，所以同日沒有報告時，隔天的 O.B. 結果可以完成前一天唯一一筆還沒出的醫囑；一份報告只抵一筆，更早的醫囑不會被較晚的結果解除。醫囑名稱只寫 `P`（例如 `P (STAT)`）視為磷，對應 `Renal & e-` 的 P。檢體是嘔吐物（`Specimen:VOM`）等其他檢體的潛血不放 `Stool`，列在 `Others`。
 - 抽血醫囑開立後隔幾天內被「修改」改期（例如 11/19 開、11/20 修改成 11/20 抽），原本那天不列 pending，跟培養醫囑的處理一樣。
-- 還沒收到檢體的檢驗（診療頁狀態「報到」）寫 `not collected`，已送檢、報告還沒出的（「執行」）才寫 `pending`。醫囑簽收頁看不到這個狀態，所以用未發報告頁推斷：同種檢體（依醫囑的 `Specimen:` 代碼）在開立前一天到之後三天內都沒有登記，就當作還沒收檢體。未發報告頁沒載入或認不出檢體代碼時照舊寫 `pending`。已經出報告的檢體不會留在未發報告頁，所以抽血醫囑那天或隔天只要有任何血液檢驗結果，就不會寫 `not collected`。醫囑名稱的對照認得 `Bilirubin, total／direct`、`Total Protein`；對照表沒有的項目，當天任何一組有同名欄位的結果也不算 pending。[Lab] 與培養（[Pathogen]）都用同一套判斷；note 裡原本寫 `not collected` 的那一行，之後收到檢體會換成 `pending`，有結果會換成結果。工作畫面不讀診療頁：那是開醫囑的頁面，背景載入可能干擾開著的其他病人。
+- **檢驗帳本（v0.9.4 起，`src/lab-ledger.js`）：** 工作畫面與全病房交班單的 [Pathogen]、Lab 的 pending／rejected、not collected 都以帳本為準。帳本以檢體單號為單位，把三個來源對起來，規則是使用者 2026-12-08 定的：
+  - **分類看科室。** 報告頁與未發送檢驗進度每個檢體都有「科室」。細菌室 B1–B6、黴菌室 MY、病毒 VF／VH／VI／VR／VS、P2 整個檢體是 [Pathogen]。其他科室是 Lab，但其中的病原項目拆到 [Pathogen]：染色（Gram、AFS、KOH、India ink，緊急檢驗組 RL 也做體液的染色）、培養，以及 `PNLab.pathoKey` 認得的病原檢驗（HIV Ag/Ab、梅毒、Aspergillus Ag、Cryptococcal Ag…）。血糖機 PO 與血庫 BK 不列。沒看過的科室先當 Lab，同時列進對帳。
+  - **時間。** 有報告的用「採檢」時間，不用醫囑日；還沒出的用未發送頁的「登記」時間。未發送頁寫「登記: *」（SCC入站，還沒登記）時，用檢體單號前六碼的日期（YYMMDD）。
+  - **狀態。** 報告頁有結果的寫結果；未發送頁的項目寫 `pending`；「退件」寫 `rejected`；「已採檢」超過一天還沒送到檢驗科寫 `not received`。醫囑有開、但同種檢體在開立前一天到之後三天內，報告頁與未發送頁都沒有，才寫 `not collected`。開立後被「修改」改到明天以後的不算。
+  - **培養醫囑與檢體一對一。** 一個檢體能抵幾張培養醫囑，照它實際有的培養項目算（同一管糞便可以同時做 Salmonella/Shigella 與 Campylobacter）。痰 AFS＋TB 培養一次開三套是連續三天各留一套：第 k 套算在開立後第 k 天，那天過完還沒有才寫 `not collected`。C. difficile、抗原這類單項檢驗只要同種檢體有病原檢體就算收到。
+  - **保留多久。** 病原的 pending 住院期間都留；入院前 7 天內（急診）的算這次住院，更早的（前一次住院還沒出的 TB 培養）不列。Lab 的 pending、rejected、not received 只留一週。rejected 之後同一種檢體已經重送（病原）或重抽有結果（Lab）就不寫。
+  - **寫法。** 同一天的 B/C 各套照部位寫成一行，部位與結果用 `/` 對應：`B/C (peri/CVC/portA): -/K. pneumoniae; S. aureus/-`；各套結果一樣只寫一次（`B/C (peri ×2): -`），未發送頁沒寫部位的寫 `B/C ×2: pending`。note 裡同一天的 B/C 行（含舊寫法 `B/C (peripheral)`）算同一行，還有 pending 的會換成最新的。其他培養同一天同一種併成一行；染色與單項檢驗同一天兩個檢體結果不同就分兩行。MRSA PCR 與抗藥基因的 `N/A`（前一項陰性所以沒做）不寫。C. difficile 寫 `toxin -; GDH +`。梅毒分成 `Syphilis Ab`、`RPR/VDRL`、`TPPA`。Lab 的整行 pending 項目超過 4 個時只列前 4 個與總數（骨髓的分子檢驗一次幾十項）。
+  - **對帳。** 每個檢體單號最後都要有去處（Lab、Pathogen 某一行、或明確略過），報告頁的每個 Lab 檢體採檢日都要在 Lab 表格有一列。對不上的、讀不到科室的、未發送頁或醫囑沒載入的，列在全病房交班單面板的「檢驗對帳」。
+- 沒有帳本時（舊的批次用法）的判斷：還沒收到檢體的檢驗（診療頁狀態「報到」）寫 `not collected`，已送檢、報告還沒出的（「執行」）才寫 `pending`。醫囑簽收頁看不到這個狀態，所以用未發報告頁推斷：同種檢體（依醫囑的 `Specimen:` 代碼）在開立前一天到之後三天內都沒有登記，就當作還沒收檢體。未發報告頁沒載入或認不出檢體代碼時照舊寫 `pending`。已經出報告的檢體不會留在未發報告頁，所以抽血醫囑那天或隔天只要有任何血液檢驗結果，就不會寫 `not collected`。醫囑名稱的對照認得 `Bilirubin, total／direct`、`Total Protein`；對照表沒有的項目，當天任何一組有同名欄位的結果也不算 pending。[Lab] 與培養（[Pathogen]）都用同一套判斷；note 裡原本寫 `not collected` 的那一行，之後收到檢體會換成 `pending`，有結果會換成結果。工作畫面不讀診療頁：那是開醫囑的頁面，背景載入可能干擾開著的其他病人。
 - 「Pathogen」整批插入包含近 7 天培養與已載入的病原檢驗；只有 PCR、快篩、染色而沒有培養時也能使用。痰培養簡稱統一為 `Sp/C`，補入時仍能辨認舊的 `Spu/C`，避免重複。
 - 每個區塊標題左邊有展開／收合鈕。預設收合：自上一篇以來、護理紀錄、護理交班。Lab 的「項目」可以勾選要顯示哪些檢驗項目（預設只隱藏 eGFR），隱藏的項目插入、「補進 [Lab]」與「帶入」時都不會帶入，也不會為它列 pending（例如整組隱藏 DC）。這兩項設定記在瀏覽器的 localStorage（`pnw.fold`、`pnw.labHide`），所有病人共用。
 - Lab 表頭第三列「帶入」可以勾選要帶進 note 的抽血日；「補進 [Lab]」、一鍵帶入與各組的插入鈕都只帶勾選的日子。沒改過勾選時是預設：上一篇之後的新日期（「補進 [Lab]」則是 note 裡 [Lab] 最後日期之後的全部）。勾選只在這次開著的頁面有效，工具列的「還原」回到預設。
@@ -75,6 +83,13 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.4（2026-12-08）檢驗帳本：Lab／Pathogen 的分類、時間、pending、not collected 改成對報告頁、未發送檢驗進度與醫囑三個來源（規則見上面「檢驗帳本」）。
+  - **修掉的錯：** 前一晚先抽的檢驗被寫成隔天 `not collected`；已有結果的 Ammonia、Cholesterol 被寫成 pending；同一天 Mg／Ca 出現兩欄 pending；緊急檢驗組做的 Gram stain、流感快篩、梅毒與 HIV 篩檢被分到 Lab；痰 GS 與培養混成一行；還沒登記的痰被寫成 `not collected`；已重抽的退件仍寫 rejected；前一次住院的 TB 培養一直掛 pending。
+  - **工作畫面的插入按鈕：** 「培養與藥敏」的「Pathogen」整批插入，和每一列培養的插入鈕，都改用帳本的寫法（和「補進 [Pathogen]」、全病房交班單相同；B/C 插入的是同一天整行）。整批插入的是近 7 天的結果與還沒出的（pending、not collected…）；有藥敏的照檢體單號接在那一行底下。
+  - **抗生素療程：** 藥歷同一個藥原本只取最早的開始日和最晚的停用日，中間停過也連成一段（例如 11/01–12/02）。現在停藥後隔了一整天以上才又開就算新的一段，照時間序各寫一行（11/01–11/10、11/25–12/02）；[Abx]「更新」對 note 裡已寫的那一行時，先用最近的那段。
+  - **行為改變：** 全病房交班單與工作畫面的病原，入院前的範圍從 2 天放寬到 7 天（急診待好幾天的病人，急診的 B/C、U/C 原本被切掉）。工作畫面「培養與藥敏」的未發清單也不再列入院 7 天以前還沒出的培養。
+  - **驗證：** 院內 ego lite 的 11D 病房清單用真資料跑過整個病房（31 位），新舊版逐行比對；有疑問的 not collected、rejected、時間與分類都回頭對過報告頁、未發送頁與醫囑的原始資料，最後一輪對帳 31 位全部 0 筆。工作畫面在兩位病人的 HIS 病程頁（沒有開著的 note）注入 console 版唯讀確認：資料全部載入、對帳 0 筆、[Pathogen] 與交班單一致、抗生素兩段療程分開（Tazocin、Targocid），注入前後 197 個欄位內容相同。B/C 取代 note 裡原本 pending 那一行，只在模擬頁（`tests/workspace.browser.js`）測過。Tampermonkey 還沒更新。
+  - `src/pn-lab.js` 已同步到 `ntuh-progress-writer`（帳本是 `opts.ledger` 選用，批次照舊）；`ntuh-admission-writer/vendor/pn-lab.js` 那邊有進行中的修改，還沒同步。
 - v0.9.3（2026-12-08）全病房交班單的 course 修正：
   - **timeline 後面另寫的敘述不再接進最後一筆：** 日期行後面原本任何沒日期的行都用「; 」接上去，course 是「條列＋空行＋一大段出院摘要式敘述」的病人，最後一筆會夾進幾千字。現在只有比日期行縮排深、`>`／`→`／`-` 開頭、或緊接在下面（沒空行）150 字以內的短行算續行；空行後頂格的句子、`Medical:`／`PT:` 這種小標、長段落、`#. 診斷` 清單都不接。
   - **沒寫年份的月日：** 原本比今天晚 30 天以上才算去年，12 月寫的「12/16 化療」這類過去病史會被當成今年、排在最後。course 記的是已經發生的事，改成比今天晚兩天以上就算去年。
@@ -130,7 +145,7 @@
 ```
 node build.js
 node --check dist/pn-workspace.console.js
-node --test tests/pn-lab.test.js
+node --test tests/pn-lab.test.js tests/lab-ledger.test.js
 node tests/handoff-core.test.js
 ```
 
@@ -145,7 +160,8 @@ node tests/handoff-core.test.js
 
 ## 原始碼
 
-- `src/workspace/his.js`：資料層，所有對 HIS 的請求都在這裡，全部是讀取。
+- `src/workspace/his.js`：資料層，所有對 HIS 的請求都在這裡，全部是讀取。`ledger()` 把報告頁、未發送頁、醫囑交給檢驗帳本。
+- `src/lab-ledger.js`：檢驗帳本，純函式，不碰網路與 DOM。
 - `src/workspace/view.js`、`view.css`：顯示層，放在 shadow DOM 裡，不碰網路也不碰病歷表單。
 - `src/workspace/page.js`：嵌進病程頁、決定插入到哪個欄位、「補進 [Lab]」。
 - `src/workspace/handoff-core.js`：全病房交班單的純函式（段落分類、日期條列、Lab 裁切、ChatGPT 指令與回覆解析、TSV），不碰網路。
@@ -156,7 +172,7 @@ node tests/handoff-core.test.js
 
 | 檔案 | 來源 | 用途 |
 | --- | --- | --- |
-| `src/pn-lab.js` | `ntuh-progress-writer/src/pn-lab.js` | Lab 的後處理：只留 note 最後日期之後的新結果、合併 Renal & e-、標 pending。`process()` 回傳整份文字（`text`，批次用）和分開的 `lab`、`pathogen`、`image`（這裡用） |
+| `src/pn-lab.js` | `ntuh-progress-writer/src/pn-lab.js`（另一份在 `ntuh-admission-writer/vendor/pn-lab.js`） | Lab 的後處理：只留 note 最後日期之後的新結果、合併 Renal & e-、標 pending。`process()` 回傳整份文字（`text`，批次用）和分開的 `lab`、`pathogen`、`image`（這裡用） |
 | `vendor/lab-summary.user.js` | NTUH-helper 的「檢驗整理」 | 把檢驗報告頁整理成表格；build 時去掉進入點、加上 `structured()` |
 
 userscript 的 `@namespace` 仍是 `local.ntuh-progress-note`：改掉的話 Tampermonkey 會把它當成另一支腳本，已安裝的人會變成裝兩份。

@@ -52,6 +52,11 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
   const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
+  // 檢驗帳本（報告頁×未發送檢驗進度×醫囑，以檢體單號對帳）。未發送頁或醫囑沒載入時給 null，帳本就不判斷 pending／not collected
+  M.ledger = () => {
+    const ok = (k) => !M.loading.has(k) && !M.err[k];
+    return HIS.ledger(M.labs, ok('pending') ? M.pending : null, ok('orders') && M.orders ? M.orders.rows : null, (+new Date()), HIS.tsOf(P.adm ? P.adm + ' 00:00' : ''));
+  };
   let listMode = 'show';                          // 左邊 note 清單預設一直顯示，要收起由使用者按「清單」
   let hidden = pref('hidden', '0') === '1';
 
@@ -218,7 +223,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const now = new Date();
     const pacsAll = (M.pacs || []).map((p) => { const d = new Date(p.ms); return { day: (d.getMonth() + 1) * 100 + d.getDate(), title: p.title }; });
     // 工作畫面「項目」裡隱藏的檢驗不帶；表頭勾了哪幾天就只帶那幾天（沒改過勾選時＝上一篇 [Lab] 之後的全部）
-    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList(), pacsDone: pacsDone() });
+    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList(), pacsDone: pacsDone(), ledger: M.ledger() });
     // res.lab 只有檢驗表格；影像與培養另外由 datedMergeInto() 寫進 [Image]、[Pathogen] 段
     if (!res.lab) return { done: [], why: '[Lab] 已經是最新的，沒有可以補的結果' };
     const sections = res.lab.split(/\n(?=#\. )/).map((blk) => { const ls = blk.split('\n'); return { title: ls[0].replace(/^#\.\s*/, '').replace(/:\s*$/, ''), lines: ls.slice(1) }; });
@@ -335,7 +340,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   const unconfirmedList = () => (M.loading.has('pending') || M.err.pending ? null : (M.pending || []).map((p) => ({ t: p.t, spec: p.spec })));
   // PACS 影像清單（實際做了的檢查）；沒載入或失敗就不給，影像 pending 照舊只看醫囑
   const pacsDone = () => (M.loading.has('pacsList') || M.err.pacsList || !M.pacsList ? null : M.pacsList.map((x) => ({ day: numOf(x.ms), title: x.name })));
-  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()), { unconfirmed: unconfirmedList(), pacsDone: pacsDone() });
+  const pnProcess = (labText) => window.PNLab.process(labText || '', '', (M.orders && M.orders.rows) || [], pacsDays(), numOf(+new Date()), { unconfirmed: unconfirmedList(), pacsDone: pacsDone(), ledger: M.ledger() });
   /** 上一篇之後已出報告的影像，加上近 10 天有醫囑但還沒報告的 */
   function imageEntries() {
     const out = (M.pacs || []).filter((p) => p.ms >= sinceMs()).map((p) => ({ md: mdOf(p.ms), title: p.title, text: (p.imp || '').slice(0, 600) || '(no report text)', pending: false, fresh: true }));
@@ -349,7 +354,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const base = fin(M.base) ? M.base : (+new Date()) - DAY;
     const lateDays = new Set((M.micro || []).filter((e) => fin(e.reported) && e.reported > base && fin(e.t)).map((e) => numOf(e.t)));
     for (const e of pnProcess(view.labText()).pathogen) {
-      const text = String(e.res || '').trim() || '-', pending = /^(?:pending|not collected)$/i.test(text);
+      const text = String(e.res || '').trim() || '-', pending = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i.test(text);
       out.push({ md: e.md, title: String(e.label).trim(), text, pending, fresh: pending || e.day >= since || lateDays.has(e.day) });
     }
     return out.sort((x, y) => dayKey(x.md) - dayKey(y.md));
@@ -404,6 +409,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const same = (line, en) => {
       const m = line.match(DATED); if (!m || +m[1] * 100 + +m[2] !== dayKey(en.md)) return false;
       const have = normTitle(m[3]), want = normTitle(en.title), label = have.split(':')[0];
+      // B/C 一天只寫一行（各套部位寫在括號裡），部位組合會隨新的一套登記而變，舊寫法「B/C (peripheral)」也算同一行
+      if (/^b\/c/.test(have) && /^b\/c/.test(want)) return true;
       return have.startsWith(want) || (!!spec.loose && label.length >= 3 && want.startsWith(label));
     };
     let added = 0, updated = 0;
@@ -412,7 +419,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       let hit = -1; for (let i = b.from; i < b.to; i++) if (same(lines[i], en)) { hit = i; break; }
       if (hit < 0) { if (en.fresh && !stay.some((l) => same(l, en))) { lines.splice(b.to, 0, line); b.to++; added++; } }
       // 原本寫 pending／not collected、現在有結果；或原本 not collected、現在已收檢體（pending）
-      else if ((!en.pending && /(?:pending|not collected)\)?\s*$/i.test(lines[hit].trim())) || (/^pending$/i.test(en.text) && /not collected\)?\s*$/i.test(lines[hit].trim()))) { lines[hit] = line; updated++; }
+      else if ((!en.pending && /(?:pending|not collected)\)?\s*$/i.test(lines[hit].trim())) || (/^pending$/i.test(en.text) && /not collected\)?\s*$/i.test(lines[hit].trim()))
+        || (/^B\/C/.test(en.title) && /(?:^|\/|:\s*)(?:pending|not collected)(?:\/|\)?\s*$)/i.test(lines[hit].trim()) && lines[hit].trim() !== line)) { lines[hit] = line; updated++; }
     }
     if (!added && !updated && !moved && !reformatted) return { added: 0, updated: 0, moved: 0, why: fresh.length || b.to > b.from ? spec.same : spec.none };
     const top = ta.scrollTop;
@@ -503,7 +511,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const baseMs = fin(M.base) ? M.base : (+new Date()) - DAY;
     let updated = 0, added = 0;
     const used = new Set();
-    for (const a of list) {
+    // 同一個藥有兩段療程時，note 裡那一行要對到最近的那段：新的先對
+    for (const a of list.slice().sort((x, y) => (y.live - x.live) || ((y.end ?? Infinity) - (x.end ?? Infinity)))) {
       const names = [a.name, a.generic.split(/\s+/)[0]].map(key).filter((k) => k.length >= 4);
       let hit = -1;
       for (let i = b.from; i < b.to; i++) {

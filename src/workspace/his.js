@@ -291,12 +291,55 @@ const PNW_HIS = (() => {
     }
 
     /* ---------- 檢驗（含培養與藥敏） ---------- */
+    // 報告頁一個檢體一個 logInGroup：科室、單號、檢體、採檢、最後報告，後面接一張 DetailedSheet
+    // summary 只用 Lab 科室的檢體做（病原科室的整個檢體、其他科室裡的 HIV／梅毒這類項目先拿掉），
+    // 病原由檢驗帳本（PNLedger）照單號寫，培養不會再被分到 Lab
     async function labs(days) {
       const span = Math.max(14, Math.min(120, Math.round(days || 14)));
       const url = `${ORIGIN}/WebApplication/ElectronicMedicalReportViewer/MedicalReportContent.aspx?SESSION=${encodeURIComponent(P.SESSION)}&PatClass=I&WardCode=${encodeURIComponent(P.ward)}&ChartNo=${encodeURIComponent(P.chart)}&HospitalCode=T0&Seed=&IntervalDay=-${span - 1}`;
       const doc = parse((await getHtml(url)).html);
-      const s = window.PNLabSummary ? window.PNLabSummary.structured(doc, P.sex) : null;
-      return { summary: s, micro: micro(doc) };
+      const specimens = specimensOf(doc);
+      const labDoc = window.PNLedger ? labOnly(doc) : doc;
+      const s = window.PNLabSummary ? window.PNLabSummary.structured(labDoc, P.sex) : null;
+      return { summary: s, micro: micro(doc), specimens };
+    }
+    const sheetOf = (head) => {
+      let sheet = head.nextElementSibling;
+      while (sheet && !(sheet.tagName === 'TABLE' && /DetailedSheet/.test(sheet.className))) { if (/logInGroup/.test(sheet.className || '')) return null; sheet = sheet.nextElementSibling; }
+      return sheet;
+    };
+    const sheetRows = (sheet) => (sheet ? [...sheet.querySelectorAll('tbody tr')].filter((r) => r.cells.length >= 2 && txt(r.cells[0]) && txt(r.cells[0]) !== '檢驗項目') : []);
+    function specimensOf(doc) {
+      return [...doc.querySelectorAll('div.logInGroup')].map((head) => {
+        const h = txt(head);
+        return {
+          dept: (h.match(/科室:\s*(\S+)/) || [])[1] || '', no: (h.match(/No:\s*(\S+)/) || [])[1] || '',
+          spec: (h.match(/No:\S+\s+(.*?)\s*採檢/) || [])[1] || txt(head.querySelector('.dlSpecimenName')),
+          t: tsOf((h.match(/採檢:\s*([\d/]+\s+[\d:]+)/) || [])[1]), login: tsOf((h.match(/登入:\s*([\d/]+\s+[\d:]+)/) || [])[1]),
+          rep: tsOf((h.match(/最後報告:\s*([\d/]+\s+[\d:]+)/) || [])[1]),
+          items: sheetRows(sheetOf(head)).map((r) => { const c = [...r.cells].map(txt); return { name: c[0], val: c[1] || '', unit: c[2] || '', ref: c[3] || '', remark: c[4] || '' }; }),
+        };
+      });
+    }
+    // 拿掉病原的報告頁複本：病原科室的檢體整段刪掉（標頭到下一個標頭之前），其他科室只刪病原項目那幾列
+    function labOnly(doc) {
+      const L = window.PNLedger, PL = window.PNLab;
+      const dep = { pathoKey: PL && PL.pathoKey };
+      const copy = doc.cloneNode(true);
+      for (const head of [...copy.querySelectorAll('div.logInGroup')]) {
+        const dept = (txt(head).match(/科室:\s*(\S+)/) || [])[1] || '';
+        const sheet = sheetOf(head);
+        let drop = L.isPathoSpec(dept);
+        if (!drop && sheet) {
+          const rs = sheetRows(sheet), bad = rs.filter((r) => L.isPathoItem(txt(r.cells[0]), dep));
+          bad.forEach((r) => r.remove());
+          drop = bad.length > 0 && bad.length === rs.length;
+        }
+        if (!drop) continue;
+        for (let n = head.nextElementSibling; n && !/logInGroup/.test(n.className || '');) { const next = n.nextElementSibling; n.remove(); n = next; }
+        head.remove();
+      }
+      return copy;
     }
     const MICRO_RE = /Culture|ID\+DS|ID C\.|ID Campy|Anaerobic|Gram'?s|AF Stain|AFS|Fung|KOH|India ink|screening/i;
     const STAIN_RE = /Gram'?s|Stain|KOH|India ink/i;
@@ -349,6 +392,7 @@ const PNW_HIS = (() => {
         headText = headText.replace(/\s+/g, ' ');
         const reg = (headText.match(/登記:\s*([\d/]+\s+[\d:]+)/g) || []).pop() || '';
         out.push({
+          dept: ((headText.match(/科室:\s*(\S+)/g) || []).pop() || '').replace(/^科室:\s*/, ''),
           t: tsOf(reg), spec: ((headText.match(/檢體:\s*(.+?)\s*科室:/g) || []).pop() || '').replace(/^檢體:\s*|\s*科室:$/g, ''),
           no: ((headText.match(/No:\s*(\S+)/g) || []).pop() || '').replace(/^No:\s*/, ''),
           items: [...new Map([...t.rows].slice(1).map((r) => [...r.cells].map(txt)).filter((c) => c[0]).map((c) => [c[0].replace(/\s*#\d+$/, ''), { name: c[0].replace(/\s*#\d+$/, ''), spec: c[1] || '', state: (c[2] || '').replace(/\(.*$/, '') }])).values()],
@@ -452,7 +496,18 @@ const PNW_HIS = (() => {
         if (!groups.has(name)) groups.set(name, []);
         groups.get(name).push({ s, e: Number.isFinite(st) ? st : null, generic: raw.split('(')[0].trim(), rx: txt(tr.cells[iContent]) });
       }
-      return [...groups].map(([name, os]) => {
+      // 同一個藥照時間切成幾段療程：停藥後隔了一整天以上才又開，就是新的一段（11/01–11/10、11/25–12/02 寫兩行），
+      // 不再用最早的開始日接最晚的停用日
+      const courses = [];
+      for (const [name, os] of groups) {
+        let cur = null;
+        for (const o of os.slice().sort((a, b) => a.s - b.s)) {
+          const open = o.e === null || o.e >= today;
+          if (cur && (cur.open || dayStart(o.s) - dayStart(cur.e) <= DAY)) { cur.os.push(o); if (open) cur.open = true; else cur.e = Math.max(cur.e, o.e); }
+          else { cur = { name, os: [o], open, e: open ? -Infinity : o.e }; courses.push(cur); }
+        }
+      }
+      return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
         const newest = (live.length ? live : os).slice().sort((a, b) => b.s - a.s)[0];
         return {
@@ -704,6 +759,18 @@ const PNW_HIS = (() => {
     return { notes, noteText, noteFull, noteParts, notebooks, diet, latestNote, pacsList, tpr, vitalsOuter, io, labs, pending, mar, abx, orders, nursing, handoff, pacs, tubes };
   }
 
-  return { context, sources, tsOf, dayStart, DAY };
+  /** 檢驗帳本：labsV＝sources().labs() 的結果，pendingV＝pending()（失敗時給 null），orderRows＝orders().rows（失敗時 null） */
+  function ledger(labsV, pendingV, orderRows, now, admMs) {
+    const L = window.PNLedger, PL = window.PNLab, LS = window.PNLabSummary;
+    if (!L || !PL || !labsV || !labsV.specimens) return null;
+    const N = (LS && LS.names) || {};
+    const led = L.build({
+      specimens: labsV.specimens, pending: pendingV || null, orders: orderRows || null, now, adm: admMs,
+      deps: { pathoKey: PL.pathoKey, panelCol: PL.panelCol, pathoLabel: PL.pathoLabel, normalize: N.normalize, groupOf: N.groupOf, abbrGenus: N.abbrGenus, abbrValue: N.abbrValue },
+    });
+    return L.checkLab(led, labsV.summary && labsV.summary.text, labsV.specimens);
+  }
+
+  return { context, sources, tsOf, dayStart, DAY, ledger };
 })();
 if (typeof window !== 'undefined') window.PNW_HIS = PNW_HIS;

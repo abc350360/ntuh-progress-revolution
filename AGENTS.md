@@ -13,6 +13,7 @@
 
 - 病程頁把 `Date.now()` 改寫成回傳 Date 物件。`src/workspace/` 一律用 `(+new Date())`。
 - 生命徵象的多天查詢與管路查詢不帶病人識別。相關的防護（排隊、跨分頁鎖、與近兩天來源比對）改動前先讀 `README.md` 那一段。
+- 檢驗的 Lab／Pathogen 分類、時間、pending、not collected 以 `src/lab-ledger.js`（檢驗帳本）為準，規則見 `README.md`「檢驗帳本」；改了要在病房清單跑整個病房比對。
 - `src/pn-lab.js` 與 `vendor/lab-summary.user.js` 是複本，來源見 `README.md`。
 - `@namespace` 不要改。
 

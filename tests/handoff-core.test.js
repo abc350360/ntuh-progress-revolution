@@ -231,7 +231,7 @@ t('Lab 高低標記：高的值後面 ↑、低的 ↓，欄寬跟著標記算',
 });
 
 t('2026-12-09 第二輪：PNA、T1–4RF、正常菌叢不算陽性、影像分類', () => {
-  assert.strictEqual(C.abbreviate('Hospital-acquired pneumonia; Aspiration pneumonia; Klebsiella pneumoniae; Type II respiratory failure; type 1 RF'), 'HAP; Aspiration PNA; Klebsiella pneumoniae; T2RF; T1RF');
+  assert.strictEqual(C.abbreviate('Hospital-acquired pneumonia; Aspiration pneumonia; Klebsiella pneumoniae; Type II respiratory failure; type 1 RF'), 'HAP; Aspiration PNA; Kp; T2RF; T1RF');
   assert.strictEqual(C.pathoPositive('Sp/C', 'Normal mixed flora'), false);
   assert.strictEqual(C.pathoPositive('Throat/C', 'Normal throat flora (prelim)'), false);
   assert.strictEqual(C.pathoPositive('Sp/C', 'K. pneumoniae; Normal mixed flora'), true);
@@ -263,6 +263,21 @@ t('含糖點滴與靜脈營養的熱量', () => {
   assert.strictEqual(k('Lipofundin 20% 250 mL/btl', 'Soybean oil 20%', '250 mL', 'QD'), 500);
   assert.strictEqual(k('Kabiven 1440 mL/bag', 'Glucose 11%, Amino acids', '1440 mL', 'QD'), null);
   assert.strictEqual(k('Taita No.5 400 mL/bag', '', '400 mL', 'AS ORDER'), null);
+});
+
+t('2026-12-09 第三批縮寫：血管、菌名、給藥、心臟、神經', () => {
+  const a = C.abbreviate;
+  assert.strictEqual(a('Left middle cerebral artery infarction s/p endovascular thrombectomy; right middle cerebral a. stenosis; basilar artery occlusion'), 'Left MCA infarction s/p EVT; right MCA stenosis; BA occlusion');
+  assert.strictEqual(a('Left anterior descending artery 90% stenosis s/p drug-eluting stent, on dual antiplatelet therapy'), 'LAD 90% stenosis s/p DES, on DAPT');
+  assert.strictEqual(a('Carbapenem-resistant Klebsiella pneumoniae; Pseudomonas aeruginosa wild type; Enterobacter cloacae complex; Burkholderia cepacia complex'), 'CRKP; PsA WT; ECC; BCC');
+  assert.strictEqual(a('-/K. pneumoniae; P. aeruginosa/-'), '-/Kp; PsA/-');
+  assert.strictEqual(a('Carbapenem-resistant ECC'), 'CR ECC');
+  assert.strictEqual(a('Meropenem prolonged infusion via central venous catheter; chemotherapy'), 'Meropenem pIF via CVC; ChTx');
+  assert.strictEqual(a('Hypotension; Acute gastroenteritis; Herniated intervertebral disc; Left hip fracture'), 'HoTN; AGE; HIVD; Left hip fx');
+  assert.strictEqual(a('Cardiopulmonary cerebral resuscitation then venoarterial extracorporeal membrane oxygenation; VV ECMO; extracorporeal membrane oxygenation'), 'CPCR then VA-ECMO; VV-ECMO; ECMO');
+  assert.strictEqual(a('Heart failure with improved ejection fraction; heart failure with reduced EF; Heart failure'), 'HFimEF; HFrEF; HF');
+  assert.strictEqual(a('Direct oral anticoagulants; Blood culture x2; urine culture; sputum culture'), 'DOAC; B/C x2; U/C; Sp/C');
+  assert.strictEqual(a("Parkinson's disease, Hoehn and Yahr stage 3"), 'PD, H&Y stage 3');
 });
 
 console.log(`${n} tests passed`);

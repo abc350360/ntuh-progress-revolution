@@ -6696,6 +6696,47 @@ const PNW_HANDOFF_CORE = (() => {
     ['SOB', 'shortness of breath'], ['DOE', 'dyspnea on exertion'], ['N/V', 'nausea (?:and|&) vomiting'], ['ADL', 'activities of daily living'],
     ['RUL', 'right upper lobe'], ['RML', 'right middle lobe'], ['RLL', 'right lower lobe'], ['LUL', 'left upper lobe'], ['LLL', 'left lower lobe'],
     ['s/p', 'status post'],
+    /* 使用者 2026-12-09 第二批，加上同類的 */
+    // 血管：「middle cerebral artery」「middle cerebral a.」→ MCA
+    ...[['MCA', 'middle cerebral'], ['ACA', 'anterior cerebral'], ['PCA', 'posterior cerebral'], ['ICA', 'internal carotid'], ['ECA', 'external carotid'], ['CCA', 'common carotid'],
+      ['VA', 'vertebral'], ['BA', 'basilar'], ['PICA', 'posterior inferior cerebellar'], ['AICA', 'anterior inferior cerebellar'], ['SCA', 'superior cerebellar'],
+      ['AComA', 'anterior communicating'], ['PComA', 'posterior communicating'], ['RCA', 'right coronary'], ['LMCA', 'left main coronary'],
+      ['SMA', 'superior mesenteric'], ['IMA', 'inferior mesenteric'], ['SFA', 'superficial femoral'], ['CFA', 'common femoral']]
+      .map(([ab, w]) => [ab, `${w} (?:artery|arteries|a\\.)`]),
+    ['LAD', 'left anterior descending(?: (?:artery|a\\.))?'], ['LCX', 'left circumflex(?: (?:artery|a\\.))?'], ['PDA', 'posterior descending (?:artery|a\\.)'],
+    ['IJV', 'internal jugular vein'], ['SVC', 'superior vena cava'], ['IVC', 'inferior vena cava'], ['PVT', 'portal vein thrombosis'],
+    // 菌名：全名與檢驗帳本的「K. pneumoniae」寫法都換；有抗藥性的長詞組先換（CRKP）
+    ['CRKP', 'carbapenem[- ]resistant (?:klebsiella pneumoniae|K\\. ?pneumoniae|Kp)'], ['CRPA', 'carbapenem[- ]resistant (?:pseudomonas aeruginosa|P\\. ?aeruginosa|PsA)'],
+    ['CRAB', 'carbapenem[- ]resistant (?:acinetobacter baumannii|A\\. ?baumannii)(?: complex)?'], ['CR', 'carbapenem[- ]resistant'],
+    ['ECC', 'enterobacter cloacae complex|E\\. ?cloacae complex'], ['BCC', 'burkholderia cepacia complex|B\\. ?cepacia complex'],
+    ['MAC', 'mycobacterium avium(?:[- ]intracellulare)? complex|M\\. ?avium complex'], ['MTBC', 'mycobacterium tuberculosis complex|M\\. ?tuberculosis complex'],
+    ['Kp', 'klebsiella pneumoniae|K\\. ?pneumoniae'], ['PsA', 'pseudomonas aeruginosa|P\\. ?aeruginosa'], ['AB', 'acinetobacter baumannii(?: complex)?|A\\. ?baumannii(?: complex)?'],
+    ['CoNS', 'coagulase[- ]negative staphylococc(?:i|us)'], ['WT', 'wild[- ]type'],
+    ['B/C', 'blood cultures?'], ['U/C', 'urine cultures?'], ['Sp/C', 'sputum cultures?'], ['CSF/C', 'CSF cultures?|cerebrospinal fluid cultures?'],
+    // 給藥
+    ['pIF', 'prolonged infusion'], ['cIF', 'continuous infusion'], ['ChTx', 'chemotherapy'],
+    ['DAPT', 'dual antiplatelet therapy'], ['SAPT', 'single antiplatelet therapy'], ['DOAC', 'direct oral anticoagulants?'],
+    ['NOAC', 'novel oral anticoagulants?|non-vitamin K (?:antagonist )?oral anticoagulants?'], ['LMWH', 'low[- ]molecular[- ]weight heparin'], ['UFH', 'unfractionated heparin'],
+    // 心臟
+    ['HFrEF', 'heart failure with reduced EF'], ['HFmrEF', 'heart failure with mildly reduced EF'], ['HFpEF', 'heart failure with preserved EF'],
+    ['HFimEF', 'heart failure with improved (?:ejection fraction|EF)'], ['PAF', 'paroxysmal atrial fibrillation'], ['MS', 'mitral (?:valve )?stenosis'],
+    ['LVH', 'left ventricular hypertrophy'], ['PAH', 'pulmonary arterial hypertension'], ['TAVI', 'transcatheter aortic valve (?:implantation|replacement)'],
+    ['ASD', 'atrial septal defect'], ['VSD', 'ventricular septal defect'], ['PFO', 'patent foramen ovale'],
+    ['DES', 'drug[- ]eluting stents?'], ['BMS', 'bare[- ]metal stents?'], ['DCB', 'drug[- ]coated balloons?'], ['POBA', 'plain old balloon angioplasty'],
+    ['CPCR', 'cardiopulmonary cerebral resuscitation'],
+    ['VA-ECMO', 'veno-?arterial (?:extracorporeal membrane oxygenation|ECMO)|VA ECMO'], ['VV-ECMO', 'veno-?venous (?:extracorporeal membrane oxygenation|ECMO)|VV ECMO'],
+    ['ECMO', 'extracorporeal membrane oxygenation'], ['HoTN', 'hypotension'],
+    // 神經
+    ['EVT', 'endovascular thrombectomy'], ['IVT', 'intravenous thrombolysis'], ['AIS', 'acute ischemic stroke'], ['LVO', 'large vessel occlusion'],
+    ['NIHSS', 'national institutes? of health stroke scale'], ['mRS', 'modified rankin scale'], ['H&Y', 'hoehn (?:and|&) yahr'],
+    ['SE', 'status epilepticus'], ['MG', 'myasthenia gravis'], ['ALS', 'amyotrophic lateral sclerosis'], ['NPH', 'normal pressure hydrocephalus'],
+    ['PRES', 'posterior reversible encephalopathy syndrome'], ['HIVD', 'herniated intervertebral discs?|herniation of intervertebral discs?'],
+    ['LSS', 'lumbar spinal stenosis'], ['SCI', 'spinal cord injury'], ['OA', 'osteoarthritis'], ['fx', 'fractures?'],
+    // 消化、腫瘤、其他
+    ['AGE', 'acute gastroenteritis'], ['GU', 'gastric ulcers?'], ['DU', 'duodenal ulcers?'], ['CBD', 'common bile duct'],
+    ['CRC', 'colorectal (?:cancer|carcinoma)'], ['NPC', 'nasopharyngeal carcinoma'], ['HNC', 'head and neck cancer'], ['FN', 'febrile neutropenia'],
+    ['ECOG', 'eastern cooperative oncology group'], ['CVC', 'central venous catheters?'], ['PICC', 'peripherally inserted central (?:venous )?catheters?'],
+    ['BAL', 'bronchoalveolar lavage'], ['MV', 'mechanical ventilation'], ['NF', 'necrotizing fasciitis'], ['f/u', 'follow[- ]up'],
   ];
   // 詞組裡的空白、連字號都可以是任何空白或連字號；每個別名各自一條規則，最長的先換
   // 字元集 [...] 裡的不動；「-?」「 ?」是可有可無
@@ -7135,7 +7176,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const pathoAll = pnRes ? [...pnRes.pathogen, ...pulled.hits.map((h) => ({ ...h, day: dayNum(h.md) })).filter((h) => fin(h.day))].sort((a, b) => sortOrd(a.day) - sortOrd(b.day)) : [];
     const pathoE = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7));
     // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
-    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${dedupe(e.res)}`);
+    // 病原各行也換縮寫（K. pneumoniae → Kp、P. aeruginosa → PsA）；上面的 Abx 表不動，免得對不齊
+    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${C.abbreviate(dedupe(e.res))}`);
     const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
 
     /* G：Lab */

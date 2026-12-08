@@ -280,4 +280,22 @@ t('2026-12-09 第三批縮寫：血管、菌名、給藥、心臟、神經', () 
   assert.strictEqual(a("Parkinson's disease, Hoehn and Yahr stage 3"), 'PD, H&Y stage 3');
 });
 
+t('短欄位遇到「#」問題列表就結束；Meds 依 ATC 分類、照開始時間排', () => {
+  const b = C.bucket('[Code/Key person]\nAggressive/brother and sister\n#. Septic shock #. T1RF #. AKI\n#. HAP, CRPsA\n- Keep Polymyxin B\n\n[Nutrition]\n- Diet: Fluid restriction < 1500ml/d\n#. CAP\n- Empirical ceftriaxone');
+  assert.deepStrictEqual(b.code, ['[Code/Key person]\nAggressive/brother and sister']);
+  assert.deepStrictEqual(b.nutrition, ['[Nutrition]\n- Diet: Fluid restriction < 1500ml/d']);
+  assert.deepStrictEqual(b.plan, ['#. Septic shock #. T1RF #. AKI\n#. HAP, CRPsA\n- Keep Polymyxin B', '#. CAP\n- Empirical ceftriaxone']);
+  const g = C.medGroups([{ n: 'Takepron', atc: ['A02BC03'], start: 3 }, { n: 'Cortisone', atc: ['H02AB10'], start: 2 }, { n: 'Glucobay', atc: ['A10BF01'], start: 1 }, { n: 'X', atc: [], start: 1 }]);
+  assert.deepStrictEqual(g.map((x) => [x.name, x.items.map((i) => i.n)]), [['腸胃與代謝', ['Glucobay', 'Takepron']], ['荷爾蒙', ['Cortisone']], ['其他', ['X']]]);
+});
+
+t('timeline 裡縮排的 [POCUS] 是行內標記，不是段落', () => {
+  const txt = '[Timeline]\n11/20  [POCUS] mild left pleural effusion\n       => keep diuretics\n11/23  WBC(-)\n       [POCUS] no PE, IVC 15mm\n11/24  Add Zanadip for HTN\n\n[Antibotics]\n11/18- Ceftriaxone';
+  const b = C.bucket(txt);
+  assert.strictEqual(b.exam, undefined);
+  assert.ok(/11\/24  Add Zanadip/.test(b.event[0]) && /\[POCUS\] no PE/.test(b.event[0]));
+  assert.ok(b.abx[0].includes('Ceftriaxone'));
+  assert.strictEqual(C.bucket('[POCUS]\nno PE, IVC 15mm').exam[0], '[POCUS]\nno PE, IVC 15mm');
+});
+
 console.log(`${n} tests passed`);

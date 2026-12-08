@@ -28,6 +28,7 @@ const PNW_HANDOFF_CORE = (() => {
   const kindOf = (h) => { const t = String(h || '').replace(/[:：]\s*$/, '').trim(); for (const [k, re] of KIND) if (re.test(t)) return k; return 'plan'; };
 
   /** 把一段文字切成段落：[X]、==X==、<X>（字母開頭）、----[X]---- 都算標題；[11/14] 這種日期不算 */
+  const SHORT_KIND = new Set(['code', 'nutrition', 'o2', 'cir', 'tube', 'pe', 'vs', 'io', 'meds']);
   function sections(text) {
     const out = [];
     let cur = { h: '', kind: 'pre', lines: [] };
@@ -36,11 +37,16 @@ const PNW_HANDOFF_CORE = (() => {
       const l = raw.replace(/^\s*[AP]:\s(?=\s*\[)/, '');
       let m = l.match(/^\s*-*\s*\[([^\]\n]{1,40})\]\s*-*\s*(.*)$/);
       if (m && /^\d{1,2}\/\d{1,2}$/.test(m[1].trim())) m = null;
+      // timeline 裡縮排的續行「       [POCUS] no PE, IVC 15mm」是行內標記，不是段落標題（使用者 2026-12-09：20-03 的事件跑進 [POCUS]）
+      if (m && /^(?:\t|\s{2,})/.test(l) && m[2] && m[2].trim()) m = null;
       if (!m) { const e = l.match(/^\s*={2,}\s*([^=\n]{1,40}?)\s*={2,}\s*$/); if (e) m = [e[0], e[1], '']; }
       if (!m) { const e = l.match(/^\s*<([A-Za-z][^>\n]{0,30})>\s*(.*)$/); if (e) m = [e[0], e[1], e[2]]; }
       if (!m) { const e = l.match(/^\s*\{([^}\n]{1,30})\}\s*$/); if (e) m = [e[0], e[1], '']; }
       // 「# Fournier's gangrene」「# AKI & PE:」：一個 # 加空白再接字（「#. 診斷」「#1 …」不算）；[Active] 底下的「# 診斷」也不算
       if (!m && cur.kind !== 'diag') { const e = l.match(/^\s*#{1,2}\s+([A-Za-z][^\n]{0,60}?)\s*:?\s*$/); if (e) m = [e[0], e[1], '']; }
+      // [Code/Key person]、[Nutrition] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有標題；
+      // 看到「#」開頭的行就結束短欄位，後面算計畫（使用者 2026-12-09：22-01 的 Code、20-03 的 Nutrition 吃進了 A/P）
+      if (!m && SHORT_KIND.has(cur.kind) && /^\s*#/.test(l)) { cur = { h: '', kind: 'plan', lines: [raw] }; out.push(cur); continue; }
       if (m) {
         cur = { h: m[1].trim(), kind: kindOf(m[1]), lines: [] };
         if (m[2] && m[2].trim()) cur.lines.push(m[2].trim());
@@ -221,7 +227,8 @@ const PNW_HANDOFF_CORE = (() => {
   }
 
   /* ---------- 計畫與其他段落 ---------- */
-  const secText = (s) => `[${s.h}]\n${s.lines.join('\n').trim()}`.trim();
+  // note 裡只有「======」「-----」的分隔線不帶進交班單
+  const secText = (s) => { const b = s.lines.filter((l) => !/^\s*[=\-_~*]{3,}\s*$/.test(l)).join('\n').trim(); return (s.h ? `[${s.h}]\n${b}` : b).trim(); };
   /** note 裡各段落依交班單位置分好：{ plan:[], pe:[], o2:[], ... }（各是 [X] 段落文字） */
   function bucket(text) {
     const b = {};
@@ -641,6 +648,16 @@ const PNW_HANDOFF_CORE = (() => {
     return perMl ? Math.round(ml * per * perMl / 10) * 10 : null;
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal };
+  /* ---------- Meds 分類：ATC 第一碼（使用者 2026-12-09） ---------- */
+  const ATC_GROUP = [['A', '腸胃與代謝'], ['B', '血液'], ['C', '心血管'], ['H', '荷爾蒙'], ['J', '抗感染'], ['L', '抗腫瘤與免疫'], ['N', '神經'], ['R', '呼吸'],
+    ['M', '肌肉骨骼'], ['G', '泌尿生殖'], ['D', '皮膚'], ['S', '眼耳'], ['P', '抗寄生蟲'], ['V', '其他']];
+  // items：{ atc: [ATC 碼], start: ms, ... } → [{ name, items }]，分類照上表的順序，類內照開始時間（早的在前）
+  function medGroups(items) {
+    const keyOf = (x) => { const c = String((x.atc || [])[0] || '').trim().charAt(0).toUpperCase(); return ATC_GROUP.some(([k]) => k === c) ? c : 'V'; };
+    const t = (x) => (Number.isFinite(x.start) ? x.start : Infinity);
+    return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
+  }
+
+  return { medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

@@ -22,7 +22,7 @@ test('科室決定 Lab／Pathogen：細菌室整個檢體是病原，生化是 L
     rep('BC', 'BLOOD', '12/07', '06:52', [['T-CHO', '194']]),
     rep('SF', 'BLOOD', '12/07', '06:52', [['Syphilis Ab (Immunoassay)', 'Positive'], ['HIV Ag/Ab', 'Nonreactive']]),
   ]);
-  assert.deepEqual(line(r, 'GS (sputum)'), ['12/08 Gram (-) rods 2+']);
+  assert.deepEqual(line(r, 'GS (sputum)'), ['12/08 GNB 2+']);
   assert.equal(line(r, 'Sp/C').length, 1);
   assert.deepEqual(line(r, 'Syphilis Ab'), ['12/07 Positive']);
   assert.ok(r.patho.some((e) => /HIV/.test(e.label) && e.res === '-'));
@@ -137,7 +137,7 @@ test('同一天兩套痰的 GS 結果不同：分兩行；兩套 B/C 同結果�
     rep('B2', 'BLOOD Peripheral', '12/05', '09:00', [['ID+DS Blood. #1', 'No growth after 5 days']]),
     rep('B2', 'BLOOD Peripheral', '12/05', '09:00', [['ID+DS Blood. #1', 'No growth after 5 days']]),
   ]);
-  assert.deepEqual(line(r, 'GS (sputum)'), ['12/07 Gram (-) rods 3+', '12/07 Gram (+) cocci 1+']);
+  assert.deepEqual(line(r, 'GS (sputum)'), ['12/07 GNB 3+', '12/07 GPC 1+']);
   assert.deepEqual(line(r, 'B/C (peri ×2)'), ['12/05 -']);
 });
 
@@ -185,4 +185,29 @@ test('入院前 7 天內（急診）的病原算這次住院', () => {
   const r = L.build({ specimens: [rep('B6', 'Nasopharyngeal Swab', '11/26', '09:00', [['Mycoplasma IgM', 'Positive']])], pending: [], orders: [], now: NOW, adm: T('11/29', '00:00'), deps });
   assert.equal(r.patho.length, 1);
   assert.equal(r.patho[0].res, 'Positive');
+});
+
+test('Gram 染色縮寫成 GPC／GPB／GNC／GNB（使用者 2026-12-09）', () => {
+  const r = build([
+    rep('B3', 'SPUTUM (EXPECTORATED)', '12/06', '05:00', [["Gram's(GS)#1", 'Gram (+) rods 3+; Gram (+) cocci in chains 3+']]),
+    rep('B3', 'SPUTUM (EXPECTORATED)', '12/07', '05:00', [["Gram's(GS)#1", 'Gram-negative bacilli 2+; Gram positive cocci in clusters 1+; Gram (-) cocci 1+']]),
+    rep('B3', 'SPUTUM (EXPECTORATED)', '12/08', '05:00', [["Gram's(GS)#1", 'Gram (-) coccobacilli 1+; Yeast-like 1+']]),
+  ]);
+  assert.deepEqual(line(r, 'GS (sputum)'), ['12/06 GPB 3+; GPC in chains 3+', '12/07 GNB 2+; GPC in clusters 1+; GNC 1+', '12/08 GN coccobacilli 1+; Yeast-like 1+']);
+});
+
+test('Epithelial cell 寫 Epi.，排在菌的後面（使用者 2026-12-09）', () => {
+  const r = build([
+    rep('B3', 'SPUTUM (EXPECTORATED)', '12/06', '05:00', [["Gram's(GS)#1", 'Epithelial cell <10/LPF'], ["Gram's(GS)#2", 'Gram (-) rods 2+'], ["Gram's(GS)#3", 'Squamous epithelial cells 1+']]),
+  ]);
+  assert.deepEqual(line(r, 'GS (sputum)'), ['12/06 GNB 2+; Epi. <10/LPF; Squamous Epi. 1+']);
+});
+
+test('AFS 陰性寫 Neg.，陽性寫 AFB（使用者 2026-12-09）', () => {
+  const r = build([
+    rep('B4', 'SPUTUM (EXPECTORATED)', '11/07', '05:00', [['AF Stain', 'Acid fast bacilli - negative']]),
+    rep('B4', 'SPUTUM (EXPECTORATED)', '11/08', '05:00', [['AF Stain', 'Acid fast bacilli - positive (1+)']]),
+  ]);
+  const res = r.patho.filter((e) => /^AFS/.test(e.label)).map((e) => `${e.md} ${e.res}`);
+  assert.deepEqual(res, ['11/07 Neg.', '11/08 AFB - positive (1+)']);
 });

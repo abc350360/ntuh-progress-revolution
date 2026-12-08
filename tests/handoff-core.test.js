@@ -239,4 +239,30 @@ t('2026-12-09 第二輪：PNA、T1–4RF、正常菌叢不算陽性、影像分�
   assert.deepStrictEqual(['Chest PA', 'KUB', 'L-spine AP', 'CT of abdomen', 'Brain MRI', 'Echocardiography', 'Sonography of abdomen', 'PET/CT'].map(k), ['CXR', 'KUB', 'X-ray', 'CT', 'MRI', 'Echo', 'Sono', 'Image']);
 });
 
+t('AFS 陰性不標 ★（使用者 2026-12-09）；陰性判斷給 7 天規則用', () => {
+  assert.strictEqual(C.pathoPositive('AFS (sputum)', 'Acid fast bacilli - negative'), false);
+  assert.strictEqual(C.pathoPositive('AFS (sputum)', 'Neg.'), false);
+  assert.strictEqual(C.pathoPositive('AFS (sputum)', 'AFB - positive (1+)'), true);
+  assert.strictEqual(C.pathoPositive('MRSA PCR', 'MRSA not detected'), false);
+  assert.strictEqual(C.pathoPositive('Influenza', 'Influenza A (-); Influenza B (-)'), false);
+  assert.strictEqual(C.allNeg('Neg.'), true);
+  assert.strictEqual(C.allNeg('-/-'), true);
+  assert.strictEqual(C.allNeg('Normal mixed flora'), true);
+  assert.strictEqual(C.allNeg('pending'), false);
+  assert.strictEqual(C.allNeg('-/pending'), false);
+  assert.strictEqual(C.allNeg('-/K. pneumoniae'), false);
+});
+
+t('含糖點滴與靜脈營養的熱量', () => {
+  const k = (name, generic, dose, freq) => C.fluidKcal({ name, generic, dose, freq });
+  assert.strictEqual(k('(PPN) Bfluid 1000 mL/bag', 'Amino Acid 3%, Glucose 7.5%, Electrolyte', '1000 mL', 'QD'), 420);
+  assert.strictEqual(k('Taita No.5 400 mL/bag (台5)', 'Dextrose and Electrolyte Solution', '800 mL', 'QD'), 320);
+  assert.strictEqual(k('警瓶 Vitagen Inj 50% 500 mL/btl', 'Dextrose', '250 mL', 'QD'), 500);
+  assert.strictEqual(k('D5W 500 mL/bag', '', '500 mL', 'Q12H'), 200);
+  assert.strictEqual(k('(PPN) Bfluid 1000 mL/bag', 'Amino Acid 3%, Glucose 7.5%, Electrolyte', '1 bag', 'QD'), 420);
+  assert.strictEqual(k('Lipofundin 20% 250 mL/btl', 'Soybean oil 20%', '250 mL', 'QD'), 500);
+  assert.strictEqual(k('Kabiven 1440 mL/bag', 'Glucose 11%, Amino acids', '1440 mL', 'QD'), null);
+  assert.strictEqual(k('Taita No.5 400 mL/bag', '', '400 mL', 'AS ORDER'), null);
+});
+
 console.log(`${n} tests passed`);

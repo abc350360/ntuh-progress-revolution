@@ -585,7 +585,14 @@ const PNLedger = (() => {
     return { key: 'test:' + k, label: withSp ? `${k} (${sh})` : k, type: 'test' };
   }
 
-  const tidyStain = (v) => clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/');
+  // 「Gram (+) rods 3+」→「GPB 3+」、「Gram (+) cocci in chains」→「GPC in chains」（使用者 2026-12-09：省空間）
+  const gramAbbr = (v) => String(v).replace(/\bGram\s*(?:\(\s*([+-])\s*\)|[- ]?(pos(?:itive)?|neg(?:ative)?)\.?)\s*(coccobacill(?:i|us)|cocci|coccus|rods?|bacill(?:i|us))\b/gi, (m, sign, word, shape) => {
+    const pn = (sign || word.charAt(0)) === '+' || /^p/i.test(sign || word) ? 'P' : 'N';
+    return /^coccobacill/i.test(shape) ? `G${pn} coccobacilli` : `G${pn}${/^cocc/i.test(shape) ? 'C' : 'B'}`;
+  });
+  // 「Epithelial cell」→「Epi.」；「Acid fast bacilli」→「AFB」，「Acid fast bacilli - negative」整格寫「Neg.」（使用者 2026-12-09）
+  const tidyStain = (v) => gramAbbr(clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/')).replace(/\bEpithelial(?:\s+cells?)?(?![\w.])/gi, 'Epi.')
+    .replace(/\bacid[- ]fast\s+bacill(?:i|us)\b/gi, 'AFB').replace(/^AFB\s*[-:]?\s*(?:negative|not found)\.?$/i, 'Neg.');
   function cultureValue(it, D) {
     const val = clean(it.val);
     const flat = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
@@ -594,6 +601,7 @@ const PNLedger = (() => {
     let v = val.replace(/Multiple colonial morphotypes present[;,]\s*/i, '');
     if (D.abbrValue) v = D.abbrValue(v);
     if (D.abbrGenus) v = D.abbrGenus(v);
+    v = gramAbbr(v); // 血液培養初報的「Gram (+) cocci in clusters」
     const mark = ['Carbapenem-resistant', 'ESBL', 'MRSA', 'VRE', 'MDR'].find((k) => String(it.remark || '').includes(k));
     return v + (mark ? ` (${mark === 'Carbapenem-resistant' ? 'CR' : mark})` : '');
   }
@@ -609,7 +617,7 @@ const PNLedger = (() => {
     }
     if (b.type === 'stain') {
       const rs = [...new Set(vals.map((it) => tidyStain(it.val)))];
-      rs.sort((a, c) => (/PMN|Epithelial|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epithelial|Mononuclear|Squam/i.test(c) ? 1 : 0));
+      rs.sort((a, c) => (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(c) ? 1 : 0));
       return rs.join('; ');
     }
     if (b.type === 'panel' || b.type === 'genes') {
@@ -3793,12 +3801,22 @@ const PNW_HIS = (() => {
           else { cur = { name, os: [o], open, e: open ? -Infinity : o.e }; courses.push(cur); }
         }
       }
+      // 劑量與頻率取哪一筆：療程裡有常規醫囑就取最新的常規醫囑，STAT／ONCE 這種單次追加的不取
+      // （使用者 2026-12-09：打了好幾天的療程頻率卻寫 STAT、ONCE，因為最後一筆剛好是追加的單次）。
+      // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
+      const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
+      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
-        const newest = (live.length ? live : os).slice().sort((a, b) => b.s - a.s)[0];
+        const pool = live.length ? live : os;
+        const regular = pool.filter((o) => !ONE_TIME.test(o.rx));
+        const regAll = os.filter((o) => !ONE_TIME.test(o.rx));
+        const byNew = (list) => list.slice().sort((a, b) => b.s - a.s)[0];
+        const newest = byNew(regular.length ? regular : regAll.length ? regAll : pool);
+        const onceOnly = !regAll.length && os.length > 1;
         return {
           name, generic: newest.generic, start: Math.min(...os.map((o) => o.s)), end: live.length ? null : Math.max(...os.map((o) => o.e)),
-          dose: newest.rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60),
+          dose: doseOf(newest.rx) + (onceOnly ? ` ×${os.length}` : ''),
         };
       }).sort((a, b) => (a.end === null) === (b.end === null) ? b.start - a.start : a.end === null ? -1 : 1);
     }
@@ -6596,13 +6614,18 @@ const PNW_HANDOFF_CORE = (() => {
   }
 
   /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
-  const NEG_PART = /^(?:-|\(-\)|neg(?:ative)?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|pending|not received|not collected|rejected|N\/?A|<\s*\d[\d.]*)$/i;
+  // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
+  const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
+  const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
+  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+  /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
+  const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
   // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
   const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
     const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.some((p) => !NEG_PART.test(p) && !FLORA.test(p))) return false;
+    if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
@@ -6818,7 +6841,42 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA };
+  // ---- 含糖點滴與靜脈營養的熱量 ----
+  // 糖與胺基酸都用 4 kcal/g，跟 Bfluid 仿單的 420 kcal/1000 mL（Glucose 7.5%＋Amino acid 3%）一致；脂肪乳劑 10% 1.1、20% 2.0 kcal/mL。
+  // 濃度從學名（「Amino Acid 3%, Glucose 7.5%」「Dextrose 50%」）、藥名（D5W、G10W、Vitagen 50%）或下表的品名取得。
+  // 台大五號：Taiwan FDA 許可證每 mL 含 dextrose anhydrous 100 mg（10%）；台大一號、二號分別是 3.8%、3.3%。
+  const KCAL_G = 4;
+  const KNOWN_GLU = [[/taita\s*no\.?\s*5\b|台大?\s*5|台大五號/i, 10], [/taita\s*no\.?\s*1\b|台大?\s*1\b|台大一號/i, 3.8], [/taita\s*no\.?\s*2\b|台大?\s*2\b|台大二號/i, 3.3]];
+  const PER_DAY = (f) => {
+    const s = String(f || '').toUpperCase().replace(/\s+/g, '');
+    if (/^(?:QD|DAILY|QAM|QPM|HS|QN)$/.test(s)) return 1;
+    if (/^(?:BID|Q12H)$/.test(s)) return 2;
+    if (/^(?:TID|Q8H)$/.test(s)) return 3;
+    if (/^(?:QID|Q6H)$/.test(s)) return 4;
+    if (/^QOD$/.test(s)) return 0.5;
+    const h = s.match(/^Q(\d{1,2})H$/); if (h && +h[1] > 0) return 24 / +h[1];
+    return null;
+  };
+  const pct = (s, re) => { const m = String(s || '').match(re); return m ? parseFloat(m[1]) : 0; };
+  function fluidKcal(m) {
+    const name = String(m.name || ''), gen = String(m.generic || '');
+    const mlOf = (s) => { const x = String(s || '').match(/([\d.]+)\s*(?:mL|ml|cc)\b/); return x ? parseFloat(x[1]) : 0; };
+    let ml = mlOf(m.dose);
+    if (!ml) { const n = String(m.dose || '').match(/^\s*([\d.]+)\s*(?:bag|btl|bot|瓶|袋)/i); const v = mlOf((name.match(/[\d.]+\s*mL\s*\/\s*(?:bag|btl|bot)/i) || [])[0]); if (n && v) ml = parseFloat(n[1]) * v; }
+    const per = PER_DAY(m.freq);
+    // 三合一袋（Kabiven、Olimel…）學名的濃度是各腔室的，不能直接相加；沒有可靠的總熱量就不寫
+    if (!ml || !per || /kabiven|olimel|nutriflex|clinimix|omegaflex/i.test(name)) return null;
+    let glu = pct(gen, /(?:glucose|dextrose)[^,;%]*?([\d.]+)\s*%/i)
+      || pct(name, /^\s*(?:\([^)]*\)\s*)?[DG](\d{1,2}(?:\.\d)?)\s*(?:W|S|NS|\/|\s|$)/i)
+      || ((/glucose|dextrose/i.test(gen) || /vitagen|dextrose|glucose/i.test(name)) && pct(name, /([\d.]+)\s*%/));
+    if (!glu) { const k = KNOWN_GLU.find(([re]) => re.test(name)); if (k) glu = k[1]; }
+    const aa = pct(gen, /amino\s*acids?[^,;%]*?([\d.]+)\s*%/i);
+    const fat = pct(gen, /(?:soybean|fish|olive|lipid|fat|triglycerides?)[^,;%]*?(10|20|30)\s*%/i);
+    const perMl = (glu + aa) / 100 * KCAL_G + ({ 10: 1.1, 20: 2, 30: 3 }[fat] || 0);
+    return perMl ? Math.round(ml * per * perMl / 10) * 10 : null;
+  }
+
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -6919,6 +6977,26 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
   // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
   const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
   // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
+  // 含糖點滴與靜脈營養（使用者 2026-12-09：Nutrition 除了膳食醫令，也列 D5W、Taita No.5、Bfluid (PPN)、TPN 這類）。
+  // 認法：名稱開頭（D5W、G5W、Taita、Bfluid、(PPN)、(TPN)、Kabiven…）、學名含 Glucose／Dextrose、或 ATC B05BA（靜脈營養）／B05BB02（含醣電解質液）。
+  // PRN、STAT、ONCE（低血糖打的 D50 這類）與口服不算
+  const NUTRI_NAME = /^\s*(?:\((?:PPN|TPN)\)|D\d{1,2}(?:W|S|NS|\/|\s)|G\d{1,2}W\b|dextrose|glucose|taita|b-?fluid|kabiven|smof|olimel|clinimix|nutriflex|aminoplasmal|lipofundin|intralipid|omegaven)/i;
+  // 洗腎室的「AS ORDER」Vitagen 20 mL 也不算
+  const isNutri = (m) => !/PRN|STAT|^ST$|ONCE|AS\s*ORDER/i.test(m.freq || '') && !/^(?:PO|SL|TOP|EXT|IH|NG)/i.test(m.route || '')
+    && (NUTRI_NAME.test(m.name) || /glucose|dextrose/i.test(m.generic || '') || (m.atc || []).some((c) => /^B05BA|^B05BB02/.test(c)));
+  // 「(PPN) Bfluid 1000 mL/bag」→「Bfluid (PPN) 1000 mL QD ≈420 kcal/d」；濃度在品名裡的保留（Vitagen 50%），流速不寫（使用者 2026-12-09）
+  const nutriName = (s) => String(s || '').replace(/^\s*\((?:PPN|TPN)\)\s*/i, '').replace(/^[^\x00-\x7F]+\s*/, '')
+    .replace(/\s+[\d.]+\s*(?:mL|ml|L)\s*\/\s*\S+.*$/, '').replace(/\s*\([^)]*\)\s*$/, '').replace(/\bInj(?:ection)?\.?\s*/i, '').replace(/\s+/g, ' ').trim();
+  const nutriLines = (list) => {
+    const kc = list.map((m) => C.fluidKcal(m));
+    const lines = list.map((m, i) => {
+      const tag = (String(m.name).match(/^\s*\((PPN|TPN)\)/i) || [])[1];
+      return [nutriName(m.name) || medName(m.name) || m.name, tag && `(${tag.toUpperCase()})`, m.dose, m.freq, kc[i] && `≈${kc[i]} kcal/d`].filter(Boolean).join(' ');
+    });
+    const known = kc.filter(Boolean);
+    if (known.length > 1) lines.push(`IV ≈${known.reduce((a, b) => a + b, 0)} kcal/d`);
+    return lines;
+  };
   const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
 
   function noteBlob(d, n) {
@@ -7020,7 +7098,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       sec('O2', [lastO2 && `${md(lastO2.t)} ${o2Text(lastO2.o2)}`, fromNote('o2')].filter(Boolean).join('\n')),
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
-      sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
+      sec('Nutrition', [...(d.diet.v || []), ...nutriLines(today.filter(isNutri)), fromNote('nutrition')].filter(Boolean).join('\n')),
       ...imgSecs,
       // [Code/Key person] 只有幾行：到第一個空行為止，後面接著寫的計畫不帶進來
       ...(bk.exam || []), ...(bk.code || []).map((s) => s.split(/\n[ \t]*\n/)[0].split('\n').slice(0, 6).join('\n')),
@@ -7048,7 +7126,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const inAdm = (day) => { const o = ord(day); const a = ord(admNum); return a <= todayOrd ? o >= a && o <= todayOrd + 1 : o >= a || o <= todayOrd + 1; };
     // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
     // 只長正常菌叢（Normal mixed flora）也當陰性：只留近 7 天
-    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim()) || String(s).split(/\s*[;/]\s*/).every((p) => C.FLORA.test(p) || /^-$/.test(p.trim()));
+    const isNeg = (s) => C.allNeg(s);
     const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
     // 檢驗整理把抗藥性基因篩檢（IMP／NDM／KPC…）放在 Others 表裡；交班放 [Pathogen]，Lab 不重複
     const pulled = C.pullLab(pnRes && pnRes.lab);
@@ -7078,7 +7156,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
 
     /* H：Meds（抗生素放 [Abx]） */
     const abxList = d.abx.v || [];
-    const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
+    // 含糖點滴與靜脈營養已經放在 [Nutrition]，Meds 不重複
+    const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))) && !isNutri(m));
     const colH = meds.length ? '[Meds]\n' + C.align(meds.map((m) => [medName(m.name) || m.name, m.dose, m.route, m.freq, fin(m.start) ? `${md(m.start)}-` : ''])) : '';
 
     const errs = ['notes', 'nb', 'labs', 'abx', 'mar', 'pacs', 'tubes', 'vit', 'diet', 'orders', 'pending'].filter((k) => d[k].err).map((k) => `${k}: ${d[k].err}`);

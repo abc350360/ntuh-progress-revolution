@@ -94,6 +94,26 @@
   // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
   const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
   // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
+  // 含糖點滴與靜脈營養（使用者 2026-12-09：Nutrition 除了膳食醫令，也列 D5W、Taita No.5、Bfluid (PPN)、TPN 這類）。
+  // 認法：名稱開頭（D5W、G5W、Taita、Bfluid、(PPN)、(TPN)、Kabiven…）、學名含 Glucose／Dextrose、或 ATC B05BA（靜脈營養）／B05BB02（含醣電解質液）。
+  // PRN、STAT、ONCE（低血糖打的 D50 這類）與口服不算
+  const NUTRI_NAME = /^\s*(?:\((?:PPN|TPN)\)|D\d{1,2}(?:W|S|NS|\/|\s)|G\d{1,2}W\b|dextrose|glucose|taita|b-?fluid|kabiven|smof|olimel|clinimix|nutriflex|aminoplasmal|lipofundin|intralipid|omegaven)/i;
+  // 洗腎室的「AS ORDER」Vitagen 20 mL 也不算
+  const isNutri = (m) => !/PRN|STAT|^ST$|ONCE|AS\s*ORDER/i.test(m.freq || '') && !/^(?:PO|SL|TOP|EXT|IH|NG)/i.test(m.route || '')
+    && (NUTRI_NAME.test(m.name) || /glucose|dextrose/i.test(m.generic || '') || (m.atc || []).some((c) => /^B05BA|^B05BB02/.test(c)));
+  // 「(PPN) Bfluid 1000 mL/bag」→「Bfluid (PPN) 1000 mL QD ≈420 kcal/d」；濃度在品名裡的保留（Vitagen 50%），流速不寫（使用者 2026-12-09）
+  const nutriName = (s) => String(s || '').replace(/^\s*\((?:PPN|TPN)\)\s*/i, '').replace(/^[^\x00-\x7F]+\s*/, '')
+    .replace(/\s+[\d.]+\s*(?:mL|ml|L)\s*\/\s*\S+.*$/, '').replace(/\s*\([^)]*\)\s*$/, '').replace(/\bInj(?:ection)?\.?\s*/i, '').replace(/\s+/g, ' ').trim();
+  const nutriLines = (list) => {
+    const kc = list.map((m) => C.fluidKcal(m));
+    const lines = list.map((m, i) => {
+      const tag = (String(m.name).match(/^\s*\((PPN|TPN)\)/i) || [])[1];
+      return [nutriName(m.name) || medName(m.name) || m.name, tag && `(${tag.toUpperCase()})`, m.dose, m.freq, kc[i] && `≈${kc[i]} kcal/d`].filter(Boolean).join(' ');
+    });
+    const known = kc.filter(Boolean);
+    if (known.length > 1) lines.push(`IV ≈${known.reduce((a, b) => a + b, 0)} kcal/d`);
+    return lines;
+  };
   const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
 
   function noteBlob(d, n) {
@@ -195,7 +215,7 @@
       sec('O2', [lastO2 && `${md(lastO2.t)} ${o2Text(lastO2.o2)}`, fromNote('o2')].filter(Boolean).join('\n')),
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
-      sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
+      sec('Nutrition', [...(d.diet.v || []), ...nutriLines(today.filter(isNutri)), fromNote('nutrition')].filter(Boolean).join('\n')),
       ...imgSecs,
       // [Code/Key person] 只有幾行：到第一個空行為止，後面接著寫的計畫不帶進來
       ...(bk.exam || []), ...(bk.code || []).map((s) => s.split(/\n[ \t]*\n/)[0].split('\n').slice(0, 6).join('\n')),
@@ -223,7 +243,7 @@
     const inAdm = (day) => { const o = ord(day); const a = ord(admNum); return a <= todayOrd ? o >= a && o <= todayOrd + 1 : o >= a || o <= todayOrd + 1; };
     // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
     // 只長正常菌叢（Normal mixed flora）也當陰性：只留近 7 天
-    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim()) || String(s).split(/\s*[;/]\s*/).every((p) => C.FLORA.test(p) || /^-$/.test(p.trim()));
+    const isNeg = (s) => C.allNeg(s);
     const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
     // 檢驗整理把抗藥性基因篩檢（IMP／NDM／KPC…）放在 Others 表裡；交班放 [Pathogen]，Lab 不重複
     const pulled = C.pullLab(pnRes && pnRes.lab);
@@ -253,7 +273,8 @@
 
     /* H：Meds（抗生素放 [Abx]） */
     const abxList = d.abx.v || [];
-    const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
+    // 含糖點滴與靜脈營養已經放在 [Nutrition]，Meds 不重複
+    const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))) && !isNutri(m));
     const colH = meds.length ? '[Meds]\n' + C.align(meds.map((m) => [medName(m.name) || m.name, m.dose, m.route, m.freq, fin(m.start) ? `${md(m.start)}-` : ''])) : '';
 
     const errs = ['notes', 'nb', 'labs', 'abx', 'mar', 'pacs', 'tubes', 'vit', 'diet', 'orders', 'pending'].filter((k) => d[k].err).map((k) => `${k}: ${d[k].err}`);

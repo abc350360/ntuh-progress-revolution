@@ -513,12 +513,22 @@ const PNW_HIS = (() => {
           else { cur = { name, os: [o], open, e: open ? -Infinity : o.e }; courses.push(cur); }
         }
       }
+      // 劑量與頻率取哪一筆：療程裡有常規醫囑就取最新的常規醫囑，STAT／ONCE 這種單次追加的不取
+      // （使用者 2026-12-09：打了好幾天的療程頻率卻寫 STAT、ONCE，因為最後一筆剛好是追加的單次）。
+      // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
+      const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
+      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
-        const newest = (live.length ? live : os).slice().sort((a, b) => b.s - a.s)[0];
+        const pool = live.length ? live : os;
+        const regular = pool.filter((o) => !ONE_TIME.test(o.rx));
+        const regAll = os.filter((o) => !ONE_TIME.test(o.rx));
+        const byNew = (list) => list.slice().sort((a, b) => b.s - a.s)[0];
+        const newest = byNew(regular.length ? regular : regAll.length ? regAll : pool);
+        const onceOnly = !regAll.length && os.length > 1;
         return {
           name, generic: newest.generic, start: Math.min(...os.map((o) => o.s)), end: live.length ? null : Math.max(...os.map((o) => o.e)),
-          dose: newest.rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60),
+          dose: doseOf(newest.rx) + (onceOnly ? ` ×${os.length}` : ''),
         };
       }).sort((a, b) => (a.end === null) === (b.end === null) ? b.start - a.start : a.end === null ? -1 : 1);
     }

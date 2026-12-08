@@ -585,7 +585,14 @@ const PNLedger = (() => {
     return { key: 'test:' + k, label: withSp ? `${k} (${sh})` : k, type: 'test' };
   }
 
-  const tidyStain = (v) => clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/');
+  // 「Gram (+) rods 3+」→「GPB 3+」、「Gram (+) cocci in chains」→「GPC in chains」（使用者 2026-12-09：省空間）
+  const gramAbbr = (v) => String(v).replace(/\bGram\s*(?:\(\s*([+-])\s*\)|[- ]?(pos(?:itive)?|neg(?:ative)?)\.?)\s*(coccobacill(?:i|us)|cocci|coccus|rods?|bacill(?:i|us))\b/gi, (m, sign, word, shape) => {
+    const pn = (sign || word.charAt(0)) === '+' || /^p/i.test(sign || word) ? 'P' : 'N';
+    return /^coccobacill/i.test(shape) ? `G${pn} coccobacilli` : `G${pn}${/^cocc/i.test(shape) ? 'C' : 'B'}`;
+  });
+  // 「Epithelial cell」→「Epi.」；「Acid fast bacilli」→「AFB」，「Acid fast bacilli - negative」整格寫「Neg.」（使用者 2026-12-09）
+  const tidyStain = (v) => gramAbbr(clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/')).replace(/\bEpithelial(?:\s+cells?)?(?![\w.])/gi, 'Epi.')
+    .replace(/\bacid[- ]fast\s+bacill(?:i|us)\b/gi, 'AFB').replace(/^AFB\s*[-:]?\s*(?:negative|not found)\.?$/i, 'Neg.');
   function cultureValue(it, D) {
     const val = clean(it.val);
     const flat = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
@@ -594,6 +601,7 @@ const PNLedger = (() => {
     let v = val.replace(/Multiple colonial morphotypes present[;,]\s*/i, '');
     if (D.abbrValue) v = D.abbrValue(v);
     if (D.abbrGenus) v = D.abbrGenus(v);
+    v = gramAbbr(v); // 血液培養初報的「Gram (+) cocci in clusters」
     const mark = ['Carbapenem-resistant', 'ESBL', 'MRSA', 'VRE', 'MDR'].find((k) => String(it.remark || '').includes(k));
     return v + (mark ? ` (${mark === 'Carbapenem-resistant' ? 'CR' : mark})` : '');
   }
@@ -609,7 +617,7 @@ const PNLedger = (() => {
     }
     if (b.type === 'stain') {
       const rs = [...new Set(vals.map((it) => tidyStain(it.val)))];
-      rs.sort((a, c) => (/PMN|Epithelial|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epithelial|Mononuclear|Squam/i.test(c) ? 1 : 0));
+      rs.sort((a, c) => (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(c) ? 1 : 0));
       return rs.join('; ');
     }
     if (b.type === 'panel' || b.type === 'genes') {
@@ -3793,12 +3801,22 @@ const PNW_HIS = (() => {
           else { cur = { name, os: [o], open, e: open ? -Infinity : o.e }; courses.push(cur); }
         }
       }
+      // 劑量與頻率取哪一筆：療程裡有常規醫囑就取最新的常規醫囑，STAT／ONCE 這種單次追加的不取
+      // （使用者 2026-12-09：打了好幾天的療程頻率卻寫 STAT、ONCE，因為最後一筆剛好是追加的單次）。
+      // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
+      const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
+      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
-        const newest = (live.length ? live : os).slice().sort((a, b) => b.s - a.s)[0];
+        const pool = live.length ? live : os;
+        const regular = pool.filter((o) => !ONE_TIME.test(o.rx));
+        const regAll = os.filter((o) => !ONE_TIME.test(o.rx));
+        const byNew = (list) => list.slice().sort((a, b) => b.s - a.s)[0];
+        const newest = byNew(regular.length ? regular : regAll.length ? regAll : pool);
+        const onceOnly = !regAll.length && os.length > 1;
         return {
           name, generic: newest.generic, start: Math.min(...os.map((o) => o.s)), end: live.length ? null : Math.max(...os.map((o) => o.e)),
-          dose: newest.rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60),
+          dose: doseOf(newest.rx) + (onceOnly ? ` ×${os.length}` : ''),
         };
       }).sort((a, b) => (a.end === null) === (b.end === null) ? b.start - a.start : a.end === null ? -1 : 1);
     }

@@ -338,13 +338,18 @@ const PNW_HANDOFF_CORE = (() => {
   }
 
   /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
-  const NEG_PART = /^(?:-|\(-\)|neg(?:ative)?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|pending|not received|not collected|rejected|N\/?A|<\s*\d[\d.]*)$/i;
+  // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
+  const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
+  const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
+  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+  /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
+  const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
   // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
   const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
     const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.some((p) => !NEG_PART.test(p) && !FLORA.test(p))) return false;
+    if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
@@ -560,6 +565,41 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA };
+  // ---- 含糖點滴與靜脈營養的熱量 ----
+  // 糖與胺基酸都用 4 kcal/g，跟 Bfluid 仿單的 420 kcal/1000 mL（Glucose 7.5%＋Amino acid 3%）一致；脂肪乳劑 10% 1.1、20% 2.0 kcal/mL。
+  // 濃度從學名（「Amino Acid 3%, Glucose 7.5%」「Dextrose 50%」）、藥名（D5W、G10W、Vitagen 50%）或下表的品名取得。
+  // 台大五號：Taiwan FDA 許可證每 mL 含 dextrose anhydrous 100 mg（10%）；台大一號、二號分別是 3.8%、3.3%。
+  const KCAL_G = 4;
+  const KNOWN_GLU = [[/taita\s*no\.?\s*5\b|台大?\s*5|台大五號/i, 10], [/taita\s*no\.?\s*1\b|台大?\s*1\b|台大一號/i, 3.8], [/taita\s*no\.?\s*2\b|台大?\s*2\b|台大二號/i, 3.3]];
+  const PER_DAY = (f) => {
+    const s = String(f || '').toUpperCase().replace(/\s+/g, '');
+    if (/^(?:QD|DAILY|QAM|QPM|HS|QN)$/.test(s)) return 1;
+    if (/^(?:BID|Q12H)$/.test(s)) return 2;
+    if (/^(?:TID|Q8H)$/.test(s)) return 3;
+    if (/^(?:QID|Q6H)$/.test(s)) return 4;
+    if (/^QOD$/.test(s)) return 0.5;
+    const h = s.match(/^Q(\d{1,2})H$/); if (h && +h[1] > 0) return 24 / +h[1];
+    return null;
+  };
+  const pct = (s, re) => { const m = String(s || '').match(re); return m ? parseFloat(m[1]) : 0; };
+  function fluidKcal(m) {
+    const name = String(m.name || ''), gen = String(m.generic || '');
+    const mlOf = (s) => { const x = String(s || '').match(/([\d.]+)\s*(?:mL|ml|cc)\b/); return x ? parseFloat(x[1]) : 0; };
+    let ml = mlOf(m.dose);
+    if (!ml) { const n = String(m.dose || '').match(/^\s*([\d.]+)\s*(?:bag|btl|bot|瓶|袋)/i); const v = mlOf((name.match(/[\d.]+\s*mL\s*\/\s*(?:bag|btl|bot)/i) || [])[0]); if (n && v) ml = parseFloat(n[1]) * v; }
+    const per = PER_DAY(m.freq);
+    // 三合一袋（Kabiven、Olimel…）學名的濃度是各腔室的，不能直接相加；沒有可靠的總熱量就不寫
+    if (!ml || !per || /kabiven|olimel|nutriflex|clinimix|omegaflex/i.test(name)) return null;
+    let glu = pct(gen, /(?:glucose|dextrose)[^,;%]*?([\d.]+)\s*%/i)
+      || pct(name, /^\s*(?:\([^)]*\)\s*)?[DG](\d{1,2}(?:\.\d)?)\s*(?:W|S|NS|\/|\s|$)/i)
+      || ((/glucose|dextrose/i.test(gen) || /vitagen|dextrose|glucose/i.test(name)) && pct(name, /([\d.]+)\s*%/));
+    if (!glu) { const k = KNOWN_GLU.find(([re]) => re.test(name)); if (k) glu = k[1]; }
+    const aa = pct(gen, /amino\s*acids?[^,;%]*?([\d.]+)\s*%/i);
+    const fat = pct(gen, /(?:soybean|fish|olive|lipid|fat|triglycerides?)[^,;%]*?(10|20|30)\s*%/i);
+    const perMl = (glu + aa) / 100 * KCAL_G + ({ 10: 1.1, 20: 2, 30: 3 }[fat] || 0);
+    return perMl ? Math.round(ml * per * perMl / 10) * 10 : null;
+  }
+
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

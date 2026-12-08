@@ -100,7 +100,14 @@ const PNLedger = (() => {
     return { key: 'test:' + k, label: withSp ? `${k} (${sh})` : k, type: 'test' };
   }
 
-  const tidyStain = (v) => clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/');
+  // 「Gram (+) rods 3+」→「GPB 3+」、「Gram (+) cocci in chains」→「GPC in chains」（使用者 2026-12-09：省空間）
+  const gramAbbr = (v) => String(v).replace(/\bGram\s*(?:\(\s*([+-])\s*\)|[- ]?(pos(?:itive)?|neg(?:ative)?)\.?)\s*(coccobacill(?:i|us)|cocci|coccus|rods?|bacill(?:i|us))\b/gi, (m, sign, word, shape) => {
+    const pn = (sign || word.charAt(0)) === '+' || /^p/i.test(sign || word) ? 'P' : 'N';
+    return /^coccobacill/i.test(shape) ? `G${pn} coccobacilli` : `G${pn}${/^cocc/i.test(shape) ? 'C' : 'B'}`;
+  });
+  // 「Epithelial cell」→「Epi.」；「Acid fast bacilli」→「AFB」，「Acid fast bacilli - negative」整格寫「Neg.」（使用者 2026-12-09）
+  const tidyStain = (v) => gramAbbr(clean(v).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s+\//g, '/')).replace(/\bEpithelial(?:\s+cells?)?(?![\w.])/gi, 'Epi.')
+    .replace(/\bacid[- ]fast\s+bacill(?:i|us)\b/gi, 'AFB').replace(/^AFB\s*[-:]?\s*(?:negative|not found)\.?$/i, 'Neg.');
   function cultureValue(it, D) {
     const val = clean(it.val);
     const flat = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
@@ -109,6 +116,7 @@ const PNLedger = (() => {
     let v = val.replace(/Multiple colonial morphotypes present[;,]\s*/i, '');
     if (D.abbrValue) v = D.abbrValue(v);
     if (D.abbrGenus) v = D.abbrGenus(v);
+    v = gramAbbr(v); // 血液培養初報的「Gram (+) cocci in clusters」
     const mark = ['Carbapenem-resistant', 'ESBL', 'MRSA', 'VRE', 'MDR'].find((k) => String(it.remark || '').includes(k));
     return v + (mark ? ` (${mark === 'Carbapenem-resistant' ? 'CR' : mark})` : '');
   }
@@ -124,7 +132,7 @@ const PNLedger = (() => {
     }
     if (b.type === 'stain') {
       const rs = [...new Set(vals.map((it) => tidyStain(it.val)))];
-      rs.sort((a, c) => (/PMN|Epithelial|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epithelial|Mononuclear|Squam/i.test(c) ? 1 : 0));
+      rs.sort((a, c) => (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(c) ? 1 : 0));
       return rs.join('; ');
     }
     if (b.type === 'panel' || b.type === 'genes') {

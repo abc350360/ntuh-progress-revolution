@@ -83,6 +83,11 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.7（2026-12-09）Gram 染色縮寫：檢驗帳本整理 GS 與培養初報時，「Gram (+) rods 3+; Gram (+) cocci in chains 3+」寫成「GPB 3+; GPC in chains 3+」。Gram (+)/(-)、Gram positive/negative、Gram-negative 都認得；cocci → C，rods／bacilli → B，coccobacilli 寫 GN／GP coccobacilli。工作畫面的 [Pathogen] 插入與全病房交班單都會變短。Epithelial cell(s) 也寫成 Epi.（Squamous epithelial cells → Squamous Epi.）。AFS 的「Acid fast bacilli - negative」寫成 Neg.（陽性寫 AFB），交班單原本會把它標 ★ 反紅；陽性判斷現在也認得「… - negative」「… not detected」「… (-)」這類結尾是陰性的寫法，這些和陰性一樣只留近 7 天。只有帳本的合成資料測試（`tests/lab-ledger.test.js`），還沒在真的報告上看過。
+  - **抗生素的劑量與頻率：** 同一個藥停不到一天就併成一段療程，原本劑量與頻率取療程裡最晚開的那筆醫囑；最後一筆剛好是追加的 STAT／ONCE 時，打了好幾天的療程會寫成 STAT、ONCE。現在有常規醫囑就取最新的常規醫囑；整段都是單次醫囑（例如每次透析開一次 ONCE）才寫最新那筆，後面加「×次數」。工作畫面同一個函式。只有在程式裡看過原因，**那位病人的藥歷沒有實際對過**。
+  - **[Nutrition] 加含糖點滴與靜脈營養：** 除了膳食醫令，也列今天給藥紀錄裡的 D5W、G5W、Taita、Bfluid (PPN)、TPN（Kabiven、SMOFlipid、Olimel…）。認法是名稱開頭、學名含 Glucose／Dextrose、或 ATC B05BA／B05BB02；PRN、STAT、ONCE（低血糖打的 D50 這類）、AS ORDER（洗腎室的 Vitagen 20 mL）與口服不算，用 D5W 稀釋的藥（學名是藥本身）也不算。一行寫成「Bfluid (PPN) 1000 mL QD ≈420 kcal/d」：品名、劑量、頻率、每天熱量，不寫濃度與流速；有兩種以上時最後加一行「IV ≈N kcal/d」。這些列進 [Nutrition] 後，[Meds] 不再重複。
+    - **熱量怎麼算（`handoff-core.js` 的 `fluidKcal`）：** 每天量（劑量 × QD/BID/Q8H… 換成每天次數）× 濃度。糖與胺基酸都用 4 kcal/g，與 Bfluid 仿單的 420 kcal/1000 mL（Glucose 7.5%＋Amino acid 3%）一致；脂肪乳劑 10%／20%／30% 用 1.1／2／3 kcal/mL。濃度從學名（「Amino Acid 3%, Glucose 7.5%」）、藥名（D5W、Vitagen 50%）取得；台大五號的學名沒有濃度，用 Taiwan FDA 許可證的每 mL dextrose anhydrous 100 mg（10%）。Kabiven 這類三合一袋的學名濃度是各腔室的，不算熱量。頻率不是固定次數（AS ORDER、PRN）也不算。
+    - 2026-12-09 在病房清單 31 位病人的給藥紀錄上唯讀跑過：Bfluid (PPN) 1000 mL ≈420、Taita No.5 400／800 mL ≈160／320、Vitagen 50% 250 mL ≈500 kcal/d，洗腎室與 PRN 的 Vitagen 20 mL 有排除。
 - v0.9.6（2026-12-09）全病房交班單第二輪修正（使用者看過 v0.9.5 的回饋）：
   - **不算抗生素：** 藥歷的「抗生素」分類裡的 Plaquenil、Salazine（sulfasalazine）、mesalazine 這類風濕免疫／IBD 用藥，在 `his.js` 讀藥歷時就排除，工作畫面與交班單的 [Abx] 都不列。
   - **抗生素商品名：** 「Minocycline (HCl) (Menocik Inj 100 mg/vial)」原本取第一個括號，寫成 HCl；現在先拿掉 HCl、sodium、sulfate 這類鹽類括號，寫 Menocik（工作畫面同一個函式）。

@@ -339,10 +339,12 @@ const PNW_HANDOFF_CORE = (() => {
 
   /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
   const NEG_PART = /^(?:-|\(-\)|neg(?:ative)?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|pending|not received|not collected|rejected|N\/?A|<\s*\d[\d.]*)$/i;
+  // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
+  const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
     const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.some((p) => !NEG_PART.test(p))) return false;
+    if (!parts.some((p) => !NEG_PART.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
@@ -374,6 +376,9 @@ const PNW_HANDOFF_CORE = (() => {
     ['ARDS', 'acute respiratory distress syndrome'], ['OSA', 'obstructive sleep apnea'], ['ILD', 'interstitial lung disease'], ['IPF', 'idiopathic pulmonary fibrosis'],
     ['HAP', 'hospital[- ]acquired pneumonia'], ['CAP', 'community[- ]acquired pneumonia'], ['VAP', 'ventilator[- ]associated pneumonia'], ['HCAP', 'health ?care[- ]associated pneumonia'],
     ['PJP', 'pneumocystis(?: jirovecii)? pneumonia'], ['URI', 'upper respiratory (?:tract )?infection'],
+    ['PNA', 'pneumonia'], // 使用者 2026-12-09；HAP、CAP 這些較長的先換
+    ['T1RF', 'type (?:1|I) respiratory failure|type (?:1|I) RF'], ['T2RF', 'type (?:2|II) respiratory failure|type (?:2|II) RF'],
+    ['T3RF', 'type (?:3|III) respiratory failure|type (?:3|III) RF'], ['T4RF', 'type (?:4|IV) respiratory failure|type (?:4|IV) RF'],
     ['ETT', 'endotracheal tube'], ['HFNC', 'high[- ]flow nasal cannula'], ['NIPPV', 'non-?invasive positive pressure ventilation'],
     ['CKD', 'chronic kidney disease'], ['ESRD', 'end[- ]stage renal disease'], ['ESKD', 'end[- ]stage kidney disease'], ['AKI', 'acute kidney injury'],
     ['CRRT', 'continuous renal replacement therapy'], ['CVVH', 'continuous veno-?venous hemofiltration'], ['HD', 'hemodialysis'],
@@ -446,8 +451,14 @@ const PNW_HANDOFF_CORE = (() => {
     ['Thyroid', /thyroid/i], ['Breast', /breast/i], ['Scrotum', /scrot|testi/i], ['Carotid', /carotid/i], ['Heart', /heart|cardiac/i], ['Extremity', /extremit|limb/i],
   ];
   const LIMB = new Set(['Hip', 'Knee', 'Shoulder', 'Elbow', 'Wrist', 'Hand', 'Ankle', 'Foot', 'Femur', 'Leg', 'Arm', 'Extremity']);
-  /** 報告標題 → { name, xray }。xray 為真的是一般 X 光（交班單每種只留最近 3 次） */
+  /** 報告標題 → { name, xray, kind }。xray 為真的是一般 X 光（交班單每種只留最近 3 次）；
+   *  kind 是交班單的分類段落：CXR、KUB、X-ray、CT、MRI、Sono、Echo、Image（使用者 2026-12-09：影像要分類） */
+  const IMG_KIND = { CT: 'CT', CTA: 'CT', MRI: 'MRI', MRA: 'MRI', Sono: 'Sono', Echo: 'Echo', TEE: 'Echo' };
   function imgName(title) {
+    const r = imgName0(title);
+    return { ...r, kind: r.xray ? (r.name === 'CXR' || r.name === 'KUB' ? r.name : 'X-ray') : IMG_KIND[r.mod] || 'Image', mod: undefined };
+  }
+  function imgName0(title) {
     const t = String(title || '').replace(/\s+/g, ' ').trim();
     const mod = /\bPET\b/i.test(t) ? 'PET'
       : /\bCTA\b|\bCT\s*angio/i.test(t) ? 'CTA'
@@ -459,8 +470,8 @@ const PNW_HANDOFF_CORE = (() => {
                   : /sono|ultraso|doppler|\bUS\b/i.test(t) ? 'Sono'
                     : /scan|scintig|SPECT|nuclear|angiog|emboli[sz]ation|fluoro|esophagogram|barium|\bUGI\b|cholangiog|venogra|series|study|guided|drainage|biopsy|\bDSA\b|mammogra|densitometry|\bBMD\b/i.test(t) ? ''
                       : 'XR';
-    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false };
-    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false };
+    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false, mod };
+    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false, mod };
     let regs = REGION.filter(([, re]) => re.test(t)).map(([r]) => r);
     if (regs.includes('Abdomen')) regs = regs.filter((r) => !['Liver', 'Pancreas', 'Kidney', 'Pelvis'].includes(r)); // CT abdomen 本來就含骨盆
     if (regs.some((r) => /^[CTL]-spine$/.test(r))) regs = regs.filter((r) => r !== 'Spine');
@@ -475,7 +486,7 @@ const PNW_HANDOFF_CORE = (() => {
       if (/^[CTL]-spine$|^Spine$/.test(reg)) return { name: reg, xray: true };
       return { name: 'XR-' + reg, xray: true };
     }
-    return { name: reg ? `${mod}-${reg}` : mod, xray: false };
+    return { name: reg ? `${mod}-${reg}` : mod, xray: false, mod };
   }
 
   /* ---------- 對齊的小表格（Abx、Meds） ---------- */
@@ -549,6 +560,6 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive };
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

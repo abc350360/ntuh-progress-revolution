@@ -3720,8 +3720,11 @@ const PNW_HIS = (() => {
     }
 
     /* ---------- 抗生素日程（藥歷，近 31 天） ---------- */
+    const NOT_ABX = /plaquenil|hydroxychloroquine|salazine|sulfasalazine|salazopyrin|mesalazine|mesalamine|pentasa|asacol/i;
     function abxBrand(full) {
-      let s = String(full || '').replace(/^\s*\[自備藥\]\s*/, '').replace(/[（(]\s*管\s*\d+\s*[）)]/g, ' ').replace(/\(\s*as\b[^)]*\)/gi, ' ');
+      // 「Minocycline (HCl) (Menocik Inj 100 mg/vial)」：鹽類的括號不是商品名，先拿掉（使用者 2026-12-09）
+      let s = String(full || '').replace(/^\s*\[自備藥\]\s*/, '').replace(/[（(]\s*管\s*\d+\s*[）)]/g, ' ').replace(/\(\s*as\b[^)]*\)/gi, ' ')
+        .replace(/\(\s*(?:HCl|2HCl|di-?hydrochloride|hydrochloride|sodium|Na|disodium|potassium|K|calcium|Ca|sulfate|sulphate|mesylate|maleate|citrate|phosphate|acetate|lactobionate|ethylsuccinate|stearate|hyclate|pivoxil|axetil|besylate|tartrate|succinate|(?:mono|tri)hydrate)\s*\)/gi, ' ');
       const q = s.indexOf('('); if (q >= 0) s = s.slice(q + 1);
       const toks = s.replace(/[()（）]/g, ' ').trim().split(/\s+/);
       for (const t of toks) { if (!t || /^[一-鿿㐀-䶿]/.test(t) || /^\d/.test(t)) continue; return t.replace(/[,;]+$/, ''); }
@@ -3772,7 +3775,10 @@ const PNW_HIS = (() => {
         if (txt(tr.cells[0]) !== '住') continue;
         const s = tsOf(txt(tr.cells[iStart])); if (!Number.isFinite(s) || s > today) continue;
         const st = tsOf(txt(tr.cells[iStop]));
-        const raw = txt(tr.cells[iName]); const brand = abxBrand(raw);
+        const raw = txt(tr.cells[iName]);
+        // 藥歷的「抗生素」分類也有風濕免疫、IBD 用的藥（Plaquenil、Salazine），不算抗生素（使用者 2026-12-09）
+        if (NOT_ABX.test(raw)) continue;
+        const brand = abxBrand(raw);
         const name = (brand && !/^\d/.test(brand) ? brand : raw.split('(')[0].trim()).slice(0, 40);
         if (!groups.has(name)) groups.set(name, []);
         groups.get(name).push({ s, e: Number.isFinite(st) ? st : null, generic: raw.split('(')[0].trim(), rx: txt(tr.cells[iContent]) });
@@ -4398,10 +4404,12 @@ const PNW_HANDOFF_CORE = (() => {
 
   /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
   const NEG_PART = /^(?:-|\(-\)|neg(?:ative)?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|pending|not received|not collected|rejected|N\/?A|<\s*\d[\d.]*)$/i;
+  // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
+  const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
     const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.some((p) => !NEG_PART.test(p))) return false;
+    if (!parts.some((p) => !NEG_PART.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
@@ -4433,6 +4441,9 @@ const PNW_HANDOFF_CORE = (() => {
     ['ARDS', 'acute respiratory distress syndrome'], ['OSA', 'obstructive sleep apnea'], ['ILD', 'interstitial lung disease'], ['IPF', 'idiopathic pulmonary fibrosis'],
     ['HAP', 'hospital[- ]acquired pneumonia'], ['CAP', 'community[- ]acquired pneumonia'], ['VAP', 'ventilator[- ]associated pneumonia'], ['HCAP', 'health ?care[- ]associated pneumonia'],
     ['PJP', 'pneumocystis(?: jirovecii)? pneumonia'], ['URI', 'upper respiratory (?:tract )?infection'],
+    ['PNA', 'pneumonia'], // 使用者 2026-12-09；HAP、CAP 這些較長的先換
+    ['T1RF', 'type (?:1|I) respiratory failure|type (?:1|I) RF'], ['T2RF', 'type (?:2|II) respiratory failure|type (?:2|II) RF'],
+    ['T3RF', 'type (?:3|III) respiratory failure|type (?:3|III) RF'], ['T4RF', 'type (?:4|IV) respiratory failure|type (?:4|IV) RF'],
     ['ETT', 'endotracheal tube'], ['HFNC', 'high[- ]flow nasal cannula'], ['NIPPV', 'non-?invasive positive pressure ventilation'],
     ['CKD', 'chronic kidney disease'], ['ESRD', 'end[- ]stage renal disease'], ['ESKD', 'end[- ]stage kidney disease'], ['AKI', 'acute kidney injury'],
     ['CRRT', 'continuous renal replacement therapy'], ['CVVH', 'continuous veno-?venous hemofiltration'], ['HD', 'hemodialysis'],
@@ -4505,8 +4516,14 @@ const PNW_HANDOFF_CORE = (() => {
     ['Thyroid', /thyroid/i], ['Breast', /breast/i], ['Scrotum', /scrot|testi/i], ['Carotid', /carotid/i], ['Heart', /heart|cardiac/i], ['Extremity', /extremit|limb/i],
   ];
   const LIMB = new Set(['Hip', 'Knee', 'Shoulder', 'Elbow', 'Wrist', 'Hand', 'Ankle', 'Foot', 'Femur', 'Leg', 'Arm', 'Extremity']);
-  /** 報告標題 → { name, xray }。xray 為真的是一般 X 光（交班單每種只留最近 3 次） */
+  /** 報告標題 → { name, xray, kind }。xray 為真的是一般 X 光（交班單每種只留最近 3 次）；
+   *  kind 是交班單的分類段落：CXR、KUB、X-ray、CT、MRI、Sono、Echo、Image（使用者 2026-12-09：影像要分類） */
+  const IMG_KIND = { CT: 'CT', CTA: 'CT', MRI: 'MRI', MRA: 'MRI', Sono: 'Sono', Echo: 'Echo', TEE: 'Echo' };
   function imgName(title) {
+    const r = imgName0(title);
+    return { ...r, kind: r.xray ? (r.name === 'CXR' || r.name === 'KUB' ? r.name : 'X-ray') : IMG_KIND[r.mod] || 'Image', mod: undefined };
+  }
+  function imgName0(title) {
     const t = String(title || '').replace(/\s+/g, ' ').trim();
     const mod = /\bPET\b/i.test(t) ? 'PET'
       : /\bCTA\b|\bCT\s*angio/i.test(t) ? 'CTA'
@@ -4518,8 +4535,8 @@ const PNW_HANDOFF_CORE = (() => {
                   : /sono|ultraso|doppler|\bUS\b/i.test(t) ? 'Sono'
                     : /scan|scintig|SPECT|nuclear|angiog|emboli[sz]ation|fluoro|esophagogram|barium|\bUGI\b|cholangiog|venogra|series|study|guided|drainage|biopsy|\bDSA\b|mammogra|densitometry|\bBMD\b/i.test(t) ? ''
                       : 'XR';
-    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false };
-    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false };
+    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false, mod };
+    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false, mod };
     let regs = REGION.filter(([, re]) => re.test(t)).map(([r]) => r);
     if (regs.includes('Abdomen')) regs = regs.filter((r) => !['Liver', 'Pancreas', 'Kidney', 'Pelvis'].includes(r)); // CT abdomen 本來就含骨盆
     if (regs.some((r) => /^[CTL]-spine$/.test(r))) regs = regs.filter((r) => r !== 'Spine');
@@ -4534,7 +4551,7 @@ const PNW_HANDOFF_CORE = (() => {
       if (/^[CTL]-spine$|^Spine$/.test(reg)) return { name: reg, xray: true };
       return { name: 'XR-' + reg, xray: true };
     }
-    return { name: reg ? `${mod}-${reg}` : mod, xray: false };
+    return { name: reg ? `${mod}-${reg}` : mod, xray: false, mod };
   }
 
   /* ---------- 對齊的小表格（Abx、Meds） ---------- */
@@ -4608,7 +4625,7 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive };
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -4703,8 +4720,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
   const join = (...xs) => xs.filter((x) => String(x || '').trim()).join('\n\n');
   const VASO = /norepinephrine|levophed|epinephrine|bosmin|dopamine|dobutamine|vasopressin|pitressin|milrinone|phenylephrine|terlipressin|glypressin/i;
   const isVaso = (m) => !/^(?:PO|SL|IH|TOP|EXT)/i.test(m.route || '') && (VASO.test(`${m.name} ${m.generic}`) || m.atc.some((c) => /^C01C[AE]|^H01BA0[14]/.test(c)));
-  // 藥歷的「抗生素」分類也有 Plaquenil 這類抗瘧藥；給藥紀錄有 ATC 時排除 P01B
-  const notAbx = (a, today) => /plaquenil|hydroxychloroquine/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
+  // 藥歷的「抗生素」分類也有 Plaquenil、Salazine 這類風濕免疫用藥（his.js 已先排除）；給藥紀錄有 ATC 時再排除 P01B（抗瘧藥）
+  const notAbx = (a, today) => /plaquenil|hydroxychloroquine|salazine|sulfasalazine|salazopyrin/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
   const abxDose = (s) => String(s || '').replace(/\s+(?:keep\b|in\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').trim();
   // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
   const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
@@ -4728,7 +4745,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const aSecs = C.sections(Aview);
     const admP = ((aSecs.find((s) => s.h === 'P') || aSecs.find((s) => /Care Plan/i.test(s.h)) || { lines: [] }).lines.join('\n')).trim().slice(0, 2500);
     const L = useFree ? { n: d.latestFree, body: F.content, plan: F.content }
-      : d.latestStruct ? { n: d.latestStruct, body: S.content + '\n' + S.ap, plan: S.plan.trim() ? S.plan : S.ap }
+      // A/P 前面加段落標題：沒加時會被併進 note 內容的最後一段（例如 [Code/Key person] 底下跑出整段 Plan）
+      : d.latestStruct ? { n: d.latestStruct, body: S.content + '\n==Assessment/Plan==\n' + S.ap, plan: S.plan.trim() ? S.plan : S.ap }
         : { n: d.adm, body: Aview, plan: admP };
     const notesB = d.nb.v || [];
 
@@ -4791,7 +4809,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const fromNote = (k) => (bk[k] || []).map((s) => s.replace(/^\[[^\]]*\]\n?/, '')).join('\n').trim();
     const pnRes = labsProcessed(d);
     // 影像（使用者 2026-12-09）：一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB；CT、MRI、超音波這類整個住院期間都留，
-    // 名稱寫 CT-Abdomen、CT-Brain。全部放在同一段 [Image]，照日期排
+    // 名稱寫 CT-Abdomen、CT-Brain。依類別分段（[CXR]、[CT]…），段內照日期排
     const imgFrom = (fin(d.admMs) ? d.admMs : now - 21 * DAY) - 2 * DAY;
     const imgs = [];
     for (const x of d.pacs.v || []) if (x.ms >= imgFrom) imgs.push({ ms: x.ms, md: md(x.ms), ...C.imgName(x.title), res: (x.imp || '').slice(0, 300) });
@@ -4799,8 +4817,10 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     imgs.sort((a, b) => a.ms - b.ms);
     const seenImg = new Set();
     const imgU = imgs.filter((x) => { const key = `${x.md}|${x.name}|${x.res}`; if (seenImg.has(key)) return false; seenImg.add(key); return true; });
-    const imgLines = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3)
-      .map((x) => `<${x.md}> ${x.name}: ${x.res}`);
+    const imgKeep = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3);
+    // 依類別分段（使用者 2026-12-09）：[CXR]、[KUB] 底下名稱和類別一樣就不重寫，[CT] 底下寫 CT-Abdomen 這種
+    const imgSecs = ['CXR', 'KUB', 'X-ray', 'CT', 'MRI', 'Sono', 'Echo', 'Image'].map((k) => sec(k, imgKeep.filter((x) => x.kind === k)
+      .map((x) => `<${x.md}> ${x.name === k ? '' : x.name + ': '}${x.res}`).join('\n')));
     const colD = join(
       sec('V/S', vs),
       sec('PE', fromNote('pe').slice(0, 800)),
@@ -4808,8 +4828,9 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
       sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
-      sec('Image', imgLines.join('\n')),
-      ...(bk.exam || []), ...(bk.code || []),
+      ...imgSecs,
+      // [Code/Key person] 只有幾行：到第一個空行為止，後面接著寫的計畫不帶進來
+      ...(bk.exam || []), ...(bk.code || []).map((s) => s.split(/\n[ \t]*\n/)[0].split('\n').slice(0, 6).join('\n')),
     );
 
     /* E：住院計畫（最新 note 裡不是資料類的段落，照原文） */
@@ -4833,7 +4854,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const todayOrd = ord(numOf(now));
     const inAdm = (day) => { const o = ord(day); const a = ord(admNum); return a <= todayOrd ? o >= a && o <= todayOrd + 1 : o >= a || o <= todayOrd + 1; };
     // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
-    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim());
+    // 只長正常菌叢（Normal mixed flora）也當陰性：只留近 7 天
+    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim()) || String(s).split(/\s*[;/]\s*/).every((p) => C.FLORA.test(p) || /^-$/.test(p.trim()));
     const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
     // 檢驗整理把抗藥性基因篩檢（IMP／NDM／KPC…）放在 Others 表裡；交班放 [Pathogen]，Lab 不重複
     const pulled = C.pullLab(pnRes && pnRes.lab);

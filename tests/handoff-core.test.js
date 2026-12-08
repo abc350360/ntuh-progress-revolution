@@ -230,4 +230,13 @@ t('Lab 高低標記：高的值後面 ↑、低的 ↓，欄寬跟著標記算',
   assert.strictEqual(C.trimLab(lab), 'CBC   WBC  Hb  PLT\n12/05 12.3 9.1 250\n12/06 8.0  7.2 90');
 });
 
+t('2026-12-09 第二輪：PNA、T1–4RF、正常菌叢不算陽性、影像分類', () => {
+  assert.strictEqual(C.abbreviate('Hospital-acquired pneumonia; Aspiration pneumonia; Klebsiella pneumoniae; Type II respiratory failure; type 1 RF'), 'HAP; Aspiration PNA; Klebsiella pneumoniae; T2RF; T1RF');
+  assert.strictEqual(C.pathoPositive('Sp/C', 'Normal mixed flora'), false);
+  assert.strictEqual(C.pathoPositive('Throat/C', 'Normal throat flora (prelim)'), false);
+  assert.strictEqual(C.pathoPositive('Sp/C', 'K. pneumoniae; Normal mixed flora'), true);
+  const k = (s) => C.imgName(s).kind;
+  assert.deepStrictEqual(['Chest PA', 'KUB', 'L-spine AP', 'CT of abdomen', 'Brain MRI', 'Echocardiography', 'Sonography of abdomen', 'PET/CT'].map(k), ['CXR', 'KUB', 'X-ray', 'CT', 'MRI', 'Echo', 'Sono', 'Image']);
+});
+
 console.log(`${n} tests passed`);

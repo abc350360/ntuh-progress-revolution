@@ -88,8 +88,8 @@
   const join = (...xs) => xs.filter((x) => String(x || '').trim()).join('\n\n');
   const VASO = /norepinephrine|levophed|epinephrine|bosmin|dopamine|dobutamine|vasopressin|pitressin|milrinone|phenylephrine|terlipressin|glypressin/i;
   const isVaso = (m) => !/^(?:PO|SL|IH|TOP|EXT)/i.test(m.route || '') && (VASO.test(`${m.name} ${m.generic}`) || m.atc.some((c) => /^C01C[AE]|^H01BA0[14]/.test(c)));
-  // 藥歷的「抗生素」分類也有 Plaquenil 這類抗瘧藥；給藥紀錄有 ATC 時排除 P01B
-  const notAbx = (a, today) => /plaquenil|hydroxychloroquine/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
+  // 藥歷的「抗生素」分類也有 Plaquenil、Salazine 這類風濕免疫用藥（his.js 已先排除）；給藥紀錄有 ATC 時再排除 P01B（抗瘧藥）
+  const notAbx = (a, today) => /plaquenil|hydroxychloroquine|salazine|sulfasalazine|salazopyrin/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
   const abxDose = (s) => String(s || '').replace(/\s+(?:keep\b|in\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').trim();
   // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
   const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
@@ -113,7 +113,8 @@
     const aSecs = C.sections(Aview);
     const admP = ((aSecs.find((s) => s.h === 'P') || aSecs.find((s) => /Care Plan/i.test(s.h)) || { lines: [] }).lines.join('\n')).trim().slice(0, 2500);
     const L = useFree ? { n: d.latestFree, body: F.content, plan: F.content }
-      : d.latestStruct ? { n: d.latestStruct, body: S.content + '\n' + S.ap, plan: S.plan.trim() ? S.plan : S.ap }
+      // A/P 前面加段落標題：沒加時會被併進 note 內容的最後一段（例如 [Code/Key person] 底下跑出整段 Plan）
+      : d.latestStruct ? { n: d.latestStruct, body: S.content + '\n==Assessment/Plan==\n' + S.ap, plan: S.plan.trim() ? S.plan : S.ap }
         : { n: d.adm, body: Aview, plan: admP };
     const notesB = d.nb.v || [];
 
@@ -176,7 +177,7 @@
     const fromNote = (k) => (bk[k] || []).map((s) => s.replace(/^\[[^\]]*\]\n?/, '')).join('\n').trim();
     const pnRes = labsProcessed(d);
     // 影像（使用者 2026-12-09）：一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB；CT、MRI、超音波這類整個住院期間都留，
-    // 名稱寫 CT-Abdomen、CT-Brain。全部放在同一段 [Image]，照日期排
+    // 名稱寫 CT-Abdomen、CT-Brain。依類別分段（[CXR]、[CT]…），段內照日期排
     const imgFrom = (fin(d.admMs) ? d.admMs : now - 21 * DAY) - 2 * DAY;
     const imgs = [];
     for (const x of d.pacs.v || []) if (x.ms >= imgFrom) imgs.push({ ms: x.ms, md: md(x.ms), ...C.imgName(x.title), res: (x.imp || '').slice(0, 300) });
@@ -184,8 +185,10 @@
     imgs.sort((a, b) => a.ms - b.ms);
     const seenImg = new Set();
     const imgU = imgs.filter((x) => { const key = `${x.md}|${x.name}|${x.res}`; if (seenImg.has(key)) return false; seenImg.add(key); return true; });
-    const imgLines = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3)
-      .map((x) => `<${x.md}> ${x.name}: ${x.res}`);
+    const imgKeep = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3);
+    // 依類別分段（使用者 2026-12-09）：[CXR]、[KUB] 底下名稱和類別一樣就不重寫，[CT] 底下寫 CT-Abdomen 這種
+    const imgSecs = ['CXR', 'KUB', 'X-ray', 'CT', 'MRI', 'Sono', 'Echo', 'Image'].map((k) => sec(k, imgKeep.filter((x) => x.kind === k)
+      .map((x) => `<${x.md}> ${x.name === k ? '' : x.name + ': '}${x.res}`).join('\n')));
     const colD = join(
       sec('V/S', vs),
       sec('PE', fromNote('pe').slice(0, 800)),
@@ -193,8 +196,9 @@
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
       sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
-      sec('Image', imgLines.join('\n')),
-      ...(bk.exam || []), ...(bk.code || []),
+      ...imgSecs,
+      // [Code/Key person] 只有幾行：到第一個空行為止，後面接著寫的計畫不帶進來
+      ...(bk.exam || []), ...(bk.code || []).map((s) => s.split(/\n[ \t]*\n/)[0].split('\n').slice(0, 6).join('\n')),
     );
 
     /* E：住院計畫（最新 note 裡不是資料類的段落，照原文） */
@@ -218,7 +222,8 @@
     const todayOrd = ord(numOf(now));
     const inAdm = (day) => { const o = ord(day); const a = ord(admNum); return a <= todayOrd ? o >= a && o <= todayOrd + 1 : o >= a || o <= todayOrd + 1; };
     // 陽性與 pending 全留；陰性只留近 7 天的。同一格裡重複的結果只寫一次
-    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim());
+    // 只長正常菌叢（Normal mixed flora）也當陰性：只留近 7 天
+    const isNeg = (s) => /^(?:-|neg(?:ative)?|not detected|undetectable|no growth.*|<\s*30)$/i.test(String(s).trim()) || String(s).split(/\s*[;/]\s*/).every((p) => C.FLORA.test(p) || /^-$/.test(p.trim()));
     const dedupe = (s) => [...new Set(String(s).split(/;\s*/))].join('; ');
     // 檢驗整理把抗藥性基因篩檢（IMP／NDM／KPC…）放在 Others 表裡；交班放 [Pathogen]，Lab 不重複
     const pulled = C.pullLab(pnRes && pnRes.lab);

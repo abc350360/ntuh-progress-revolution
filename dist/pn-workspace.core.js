@@ -3719,8 +3719,11 @@ const PNW_HIS = (() => {
     }
 
     /* ---------- 抗生素日程（藥歷，近 31 天） ---------- */
+    const NOT_ABX = /plaquenil|hydroxychloroquine|salazine|sulfasalazine|salazopyrin|mesalazine|mesalamine|pentasa|asacol/i;
     function abxBrand(full) {
-      let s = String(full || '').replace(/^\s*\[自備藥\]\s*/, '').replace(/[（(]\s*管\s*\d+\s*[）)]/g, ' ').replace(/\(\s*as\b[^)]*\)/gi, ' ');
+      // 「Minocycline (HCl) (Menocik Inj 100 mg/vial)」：鹽類的括號不是商品名，先拿掉（使用者 2026-12-09）
+      let s = String(full || '').replace(/^\s*\[自備藥\]\s*/, '').replace(/[（(]\s*管\s*\d+\s*[）)]/g, ' ').replace(/\(\s*as\b[^)]*\)/gi, ' ')
+        .replace(/\(\s*(?:HCl|2HCl|di-?hydrochloride|hydrochloride|sodium|Na|disodium|potassium|K|calcium|Ca|sulfate|sulphate|mesylate|maleate|citrate|phosphate|acetate|lactobionate|ethylsuccinate|stearate|hyclate|pivoxil|axetil|besylate|tartrate|succinate|(?:mono|tri)hydrate)\s*\)/gi, ' ');
       const q = s.indexOf('('); if (q >= 0) s = s.slice(q + 1);
       const toks = s.replace(/[()（）]/g, ' ').trim().split(/\s+/);
       for (const t of toks) { if (!t || /^[一-鿿㐀-䶿]/.test(t) || /^\d/.test(t)) continue; return t.replace(/[,;]+$/, ''); }
@@ -3771,7 +3774,10 @@ const PNW_HIS = (() => {
         if (txt(tr.cells[0]) !== '住') continue;
         const s = tsOf(txt(tr.cells[iStart])); if (!Number.isFinite(s) || s > today) continue;
         const st = tsOf(txt(tr.cells[iStop]));
-        const raw = txt(tr.cells[iName]); const brand = abxBrand(raw);
+        const raw = txt(tr.cells[iName]);
+        // 藥歷的「抗生素」分類也有風濕免疫、IBD 用的藥（Plaquenil、Salazine），不算抗生素（使用者 2026-12-09）
+        if (NOT_ABX.test(raw)) continue;
+        const brand = abxBrand(raw);
         const name = (brand && !/^\d/.test(brand) ? brand : raw.split('(')[0].trim()).slice(0, 40);
         if (!groups.has(name)) groups.set(name, []);
         groups.get(name).push({ s, e: Number.isFinite(st) ? st : null, generic: raw.split('(')[0].trim(), rx: txt(tr.cells[iContent]) });

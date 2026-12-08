@@ -83,9 +83,18 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.6（2026-12-09）全病房交班單第二輪修正（使用者看過 v0.9.5 的回饋）：
+  - **不算抗生素：** 藥歷的「抗生素」分類裡的 Plaquenil、Salazine（sulfasalazine）、mesalazine 這類風濕免疫／IBD 用藥，在 `his.js` 讀藥歷時就排除，工作畫面與交班單的 [Abx] 都不列。
+  - **抗生素商品名：** 「Minocycline (HCl) (Menocik Inj 100 mg/vial)」原本取第一個括號，寫成 HCl；現在先拿掉 HCl、sodium、sulfate 這類鹽類括號，寫 Menocik（工作畫面同一個函式）。
+  - **[Code/Key person] 底下跑出 Plan：** 結構化 note 的內容後面直接接 A/P，沒有段落標題，A/P 被併進內容的最後一段。現在 A/P 前面加 `==Assessment/Plan==`；[Code/Key person] 也只取到第一個空行（最多 5 行）。
+  - **Normal flora 不是陽性：** Normal mixed flora、Normal throat／skin／oral flora 這類正常菌叢不加 ★，也和陰性一樣只留近 7 天。B/C 多套全陰（`-/-`）原本沒被當陰性、一直留著，現在也只留近 7 天。
+  - **縮寫：** 加 Pneumonia → PNA（HAP、CAP、PJP 這些較長的先換；Klebsiella pneumoniae 不受影響）、Type 1–4 respiratory failure → T1RF–T4RF。
+  - **影像改回分類：** 分成 [CXR]、[KUB]、[X-ray]、[CT]、[MRI]、[Sono]、[Echo]、[Image] 幾段，段內照日期排；[CXR]、[KUB] 底下不重寫名稱，其他段寫 CT-Abdomen、L-spine 這種短名稱。X 光每種最近 3 次、CT 等整個住院都留的規則不變。
+  - **Sheet 端上色後拿掉標記（`sheets/handoff-color.gs`）：** 上完色就把標記拿掉。Lab 的 ↑↓ 換成空白（行尾的直接刪掉），同一列後面的值不會左移、表格照樣對齊；[Pathogen] 行首的 ★ 刪掉。只動開頭是 `[Lab]` 的格子和 `[Pathogen]` 段落，Course 裡自己寫的「Cr↑」不動。標記拿掉後再按「整張工作表重新上色」不會有變化。已裝過舊版的 Sheet 要把新版整段貼上取代、按儲存。2026-12-09 在測試用的 Sheet 實測：貼上後自動上色、標記拿掉、Lab 對齊、字型保留；文字處理另有 `tests/handoff-color.test.js`。
+  - **驗證：** 單元測試與藥名解析用假資料測過；還沒在真的病房清單跑過。
 - v0.9.5（2026-12-09）全病房交班單比較好讀：
   - **常見醫學名詞縮寫：** 診斷、Course、Condition、住院計畫四欄，把整個詞組換成縮寫（Type 2 diabetes mellitus → T2DM、Hospital-acquired pneumonia → HAP、End-stage renal disease → ESRD、status post → s/p…，約 175 組，在 `handoff-core.js` 的 `ABBR`）。只換前後不是字母的完整詞組，原本就附縮寫的「HAP (HAP)」只留一個。Abx、Lab、Meds 是對齊的表格，不動。
-  - **影像：** 全部放進一段 [Image]，照日期排。一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB、L-spine、XR-Rt Knee；CT、MRI、超音波這類整個住院期間（入院前 2 天起）都留，名稱寫 CT-Abdomen、CT-Brain、MRI-Brain、Sono-Abdomen；Echo、PET 只寫 Echo、PET；血管攝影、引流這類處置照原標題。名稱規則（`imgName`）是照模擬頁與常見的報告標題寫的，**還沒在真的 HIS 報告標題上看過**。
+  - **影像：** 全部放進一段 [Image]，照日期排（v0.9.6 改回依類別分段）。一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB、L-spine、XR-Rt Knee；CT、MRI、超音波這類整個住院期間（入院前 2 天起）都留，名稱寫 CT-Abdomen、CT-Brain、MRI-Brain、Sono-Abdomen；Echo、PET 只寫 Echo、PET；血管攝影、引流這類處置照原標題。名稱規則（`imgName`）是照模擬頁與常見的報告標題寫的，**還沒在真的 HIS 報告標題上看過**。
   - **Pathogen 陽性與 Lab 高低：** Google Sheet 貼上 HTML 時，一格只會套第一段的格式到整格（2026-12-09 在測試用的 Sheet 實測：第一段紅字整格變紅，第二段紅字沒效果），經 Citrix 更是只剩純文字，所以交班單本身改用文字標記：Lab 高的值後面加「↑」、低的加「↓」（判定和工作畫面 Lab 表格同一份，項目、抽血日、值都對上才標）；陽性病原那一行開頭加「★」（陰性、pending、not received、rejected 不算；GS、AFS 只有看到菌、酵母菌、菌絲才算）。
   - **Sheet 端上色（`sheets/handoff-color.gs`）：** 交班用的 Google Sheet 裝一次這段 Apps Script（「擴充功能 → Apps Script」，整段貼上取代原本內容，按儲存）。之後貼上交班單（含經 Citrix 的純文字）會自動把 ↑ 的值改成紅色粗體、↓ 藍色粗體、★ 整行紅色粗體；也可以用選單「交班單 → 整張工作表重新上色」。2026-12-09 在測試用的 Sheet 實測過：貼上自動上色、欄寬夠時 ↑↓ 不會讓 Lab 對不齊。
   - **驗證：** 單元測試（`tests/handoff-core.test.js`）與測試用 Sheet 的貼上測試，都是假資料。**還沒在真的病房清單跑過**：縮寫在真 note 上有沒有誤換、影像名稱、Lab 標記是否都對得上值。

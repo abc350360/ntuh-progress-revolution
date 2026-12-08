@@ -187,4 +187,47 @@ t('「# 問題」當段落標題，「#. 診斷」不算', () => {
   assert.strictEqual(C.diagnosisOf('[Active]\n# Pneumonia\n# AKI\n[Underlying]\n# HTN'), '[Active]\n# Pneumonia\n# AKI\n\n[Underlying]\n# HTN');
 });
 
+t('常見醫學名詞縮寫', () => {
+  assert.strictEqual(C.abbreviate('#. Type 2 diabetes mellitus with nephropathy\n#. Hospital-acquired pneumonia\n#. Hypertension'), '#. T2DM with nephropathy\n#. HAP\n#. HTN');
+  assert.strictEqual(C.abbreviate('Diabetes mellitus, type 2 (T2DM); Pulmonary hypertension; end stage renal disease on hemodialysis'), 'T2DM; PH; ESRD on HD');
+  assert.strictEqual(C.abbreviate('Non-ST elevation myocardial infarction s/p PCI; Atrial fibrillation with rapid ventricular response'), 'NSTEMI s/p PCI; AF with RVR');
+  assert.strictEqual(C.abbreviate('Catheter-associated urinary tract infection; upper GI bleeding; status post TACE'), 'CAUTI; UGIB; s/p TACE');
+  // 單字的一部分不換
+  assert.strictEqual(C.abbreviate('Hypertensive urgency; antihypertension'), 'Hypertensive urgency; antihypertension');
+});
+
+t('影像短名稱：X 光 CXR／KUB，CT 寫部位', () => {
+  const f = (s) => { const r = C.imgName(s); return `${r.name}${r.xray ? ' xr' : ''}`; };
+  assert.strictEqual(f('Chest : AP View (Supine)'), 'CXR xr');
+  assert.strictEqual(f('Chest PA (portable)'), 'CXR xr');
+  assert.strictEqual(f('KUB'), 'KUB xr');
+  assert.strictEqual(f('Abdomen : Supine'), 'KUB xr');
+  assert.strictEqual(f('L-spine : AP & Lateral'), 'L-spine xr');
+  assert.strictEqual(f('Knee (Rt) : AP & Lateral'), 'XR-Rt Knee xr');
+  assert.strictEqual(f('Chest CT without contrast'), 'CT-Chest');
+  assert.strictEqual(f('CT of abdomen and pelvis with/without contrast'), 'CT-Abdomen');
+  assert.strictEqual(f('Brain CT without contrast'), 'CT-Brain');
+  assert.strictEqual(f('MRI of brain with contrast'), 'MRI-Brain');
+  assert.strictEqual(f('Sonography of abdomen'), 'Sono-Abdomen');
+  assert.strictEqual(f('Echocardiography (TTE)'), 'Echo');
+});
+
+t('病原陽性判斷', () => {
+  assert.strictEqual(C.pathoPositive('B/C (peri/CVC)', '-/K. pneumoniae (CR)'), true);
+  assert.strictEqual(C.pathoPositive('B/C ×2', '-/-'), false);
+  assert.strictEqual(C.pathoPositive('U/C', 'pending'), false);
+  assert.strictEqual(C.pathoPositive('Sp/C', 'P. aeruginosa (prelim)'), true);
+  assert.strictEqual(C.pathoPositive('GS (sputum)', 'PMN (3+); Epithelial (<10)'), false);
+  assert.strictEqual(C.pathoPositive('GS (sputum)', 'GNB (2+); PMN (3+)'), true);
+  assert.strictEqual(C.pathoPositive('IMP/NDM/VIM', 'Neg'), false);
+  assert.strictEqual(C.pathoPositive('Syphilis', 'Non-reactive'), false);
+});
+
+t('Lab 高低標記：高的值後面 ↑、低的 ↓，欄寬跟著標記算', () => {
+  const lab = '#. Hemogram:\n       WBC   Hb   PLT\n12/05  12.3  9.1  250\n12/06  8.0   7.2  90';
+  const lv = { 'WBC|12/05|12.3': 'hi', 'Hb|12/06|7.2': 'lo', 'PLT|12/06|90': 'lo' };
+  assert.strictEqual(C.trimLab(lab, { level: (c, d, v) => lv[`${c}|${d}|${v}`] || null }), 'CBC   WBC   Hb   PLT\n12/05 12.3↑ 9.1  250\n12/06 8.0   7.2↓ 90↓');
+  assert.strictEqual(C.trimLab(lab), 'CBC   WBC  Hb  PLT\n12/05 12.3 9.1 250\n12/06 8.0  7.2 90');
+});
+
 console.log(`${n} tests passed`);

@@ -83,6 +83,12 @@
   - **資料與寫入：** 多天生命徵象比對 9/9；注入前後 145 個 textarea 內容相同。
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
+- v0.9.5（2026-12-09）全病房交班單比較好讀：
+  - **常見醫學名詞縮寫：** 診斷、Course、Condition、住院計畫四欄，把整個詞組換成縮寫（Type 2 diabetes mellitus → T2DM、Hospital-acquired pneumonia → HAP、End-stage renal disease → ESRD、status post → s/p…，約 175 組，在 `handoff-core.js` 的 `ABBR`）。只換前後不是字母的完整詞組，原本就附縮寫的「HAP (HAP)」只留一個。Abx、Lab、Meds 是對齊的表格，不動。
+  - **影像：** 全部放進一段 [Image]，照日期排。一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB、L-spine、XR-Rt Knee；CT、MRI、超音波這類整個住院期間（入院前 2 天起）都留，名稱寫 CT-Abdomen、CT-Brain、MRI-Brain、Sono-Abdomen；Echo、PET 只寫 Echo、PET；血管攝影、引流這類處置照原標題。名稱規則（`imgName`）是照模擬頁與常見的報告標題寫的，**還沒在真的 HIS 報告標題上看過**。
+  - **Pathogen 陽性與 Lab 高低：** Google Sheet 貼上 HTML 時，一格只會套第一段的格式到整格（2026-12-09 在測試用的 Sheet 實測：第一段紅字整格變紅，第二段紅字沒效果），經 Citrix 更是只剩純文字，所以交班單本身改用文字標記：Lab 高的值後面加「↑」、低的加「↓」（判定和工作畫面 Lab 表格同一份，項目、抽血日、值都對上才標）；陽性病原那一行開頭加「★」（陰性、pending、not received、rejected 不算；GS、AFS 只有看到菌、酵母菌、菌絲才算）。
+  - **Sheet 端上色（`sheets/handoff-color.gs`）：** 交班用的 Google Sheet 裝一次這段 Apps Script（「擴充功能 → Apps Script」，整段貼上取代原本內容，按儲存）。之後貼上交班單（含經 Citrix 的純文字）會自動把 ↑ 的值改成紅色粗體、↓ 藍色粗體、★ 整行紅色粗體；也可以用選單「交班單 → 整張工作表重新上色」。2026-12-09 在測試用的 Sheet 實測過：貼上自動上色、欄寬夠時 ↑↓ 不會讓 Lab 對不齊。
+  - **驗證：** 單元測試（`tests/handoff-core.test.js`）與測試用 Sheet 的貼上測試，都是假資料。**還沒在真的病房清單跑過**：縮寫在真 note 上有沒有誤換、影像名稱、Lab 標記是否都對得上值。
 - v0.9.4（2026-12-08）檢驗帳本：Lab／Pathogen 的分類、時間、pending、not collected 改成對報告頁、未發送檢驗進度與醫囑三個來源（規則見上面「檢驗帳本」）。
   - **修掉的錯：** 前一晚先抽的檢驗被寫成隔天 `not collected`；已有結果的 Ammonia、Cholesterol 被寫成 pending；同一天 Mg／Ca 出現兩欄 pending；緊急檢驗組做的 Gram stain、流感快篩、梅毒與 HIV 篩檢被分到 Lab；痰 GS 與培養混成一行；還沒登記的痰被寫成 `not collected`；已重抽的退件仍寫 rejected；前一次住院的 TB 培養一直掛 pending。
   - **工作畫面的插入按鈕：** 「培養與藥敏」的「Pathogen」整批插入，和每一列培養的插入鈕，都改用帳本的寫法（和「補進 [Pathogen]」、全病房交班單相同；B/C 插入的是同一天整行）。整批插入的是近 7 天的結果與還沒出的（pending、not collected…）；有藥敏的照檢體單號接在那一行底下。
@@ -166,6 +172,7 @@ node tests/handoff-core.test.js
 - `src/workspace/page.js`：嵌進病程頁、決定插入到哪個欄位、「補進 [Lab]」。
 - `src/workspace/handoff-core.js`：全病房交班單的純函式（段落分類、日期條列、Lab 裁切、ChatGPT 指令與回覆解析、TSV），不碰網路。
 - `src/workspace/handoff.js`：病房清單的「全病房交班單」按鈕與面板。
+- `sheets/handoff-color.gs`：交班用 Google Sheet 的 Apps Script，依 ↑↓★ 標記上色。
 - `prototype/`：最初的版面原型與模擬病程頁，都是假資料。
 
 與其他專案共用的檔案是**複本**，改的時候兩邊都要改：

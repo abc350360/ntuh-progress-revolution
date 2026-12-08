@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.4
+// @version      0.9.5
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -6505,8 +6505,10 @@ const PNW_HANDOFF_CORE = (() => {
   // opt.keepPending(md)：整天 pending 的那行要不要留；opt.drop：不要的組（預設 DC）；opt.cell：單格最多幾個字
   const LAB_SHORT = { hemogram: 'CBC', 'renal & e-': 'Renal', coagulation: 'Coag', 'tumor marker': 'Tumor', 'pleural effusion': 'Pleural', pancreas: 'Panc', others: 'Other', thyroid: 'Thyroid' };
   const labShort = (t) => LAB_SHORT[t.toLowerCase()] || (t.length > 8 ? t.split(/[\s&,(]/)[0].slice(0, 8) : t);
+  // opt.level(欄名, 列的日期標籤, 原始值) → 'hi'｜'lo'｜null：有給時，高的值後面加「↑」、低的加「↓」
+  // （使用者 2026-12-09 要高低上色；Google Sheet 貼上做不到一格裡部分上色，改用標記，Sheet 端的 Apps Script 依標記上色）
   function trimLab(labText, opt = {}) {
-    const { keep = 3, keepRow = () => true, keepPending = () => true, drop = /^DC$/i, cell = 14 } = opt;
+    const { keep = 3, keepRow = () => true, keepPending = () => true, drop = /^DC$/i, cell = 14, level = null } = opt;
     const out = [];
     const groups = [];
     let g = null;
@@ -6526,7 +6528,7 @@ const PNW_HANDOFF_CORE = (() => {
       // 組名放在第一張還有資料的表（寬的組會拆成兩張表，例如 A gas、Urine）
       const tables = [];
       for (const b of gr.blocks) {
-        const t = rebuild(b.head, b.rows.filter((r) => keepRow(r.trim().split(/\s/)[0])).slice(-keep), tables.length ? '' : label, cell);
+        const t = rebuild(b.head, b.rows.filter((r) => keepRow(r.trim().split(/\s/)[0])).slice(-keep), tables.length ? '' : label, cell, level);
         if (t) tables.push(t);
       }
       if (!tables.length && !gr.extra.length) continue;
@@ -6581,11 +6583,13 @@ const PNW_HANDOFF_CORE = (() => {
     }
     return { lab: out.join('\n'), hits };
   }
-  function rebuild(head, rows, label = 'Date', cell = 0) {
+  function rebuild(head, rows, label = 'Date', cell = 0, level = null) {
     if (!rows.length) return '';
     const cut = cutter([head, ...rows]);
     const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
-    const H = cut(head), R = rows.map((r) => cut(r).map((c, k) => (k ? short(c) : c)));
+    const H = cut(head);
+    const mark = (r, k) => { const lv = level && !NIL(r[k]) ? level(H[k], r[0], r[k]) : null; return lv === 'hi' ? '↑' : lv === 'lo' ? '↓' : ''; };
+    const R = rows.map(cut).map((r) => r.map((c, k) => (k ? short(c) + mark(r, k) : c)));
     const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
     const cols = H.map((_, k) => k).filter((k) => keepCol[k]);
     if (cols.length < 2) return '';
@@ -6593,6 +6597,147 @@ const PNW_HANDOFF_CORE = (() => {
     const cw = cols.map((k) => Math.max(dw(H2[k]), ...R.map((r) => dw(r[k] || '-'))));
     const line = (cells) => cols.map((k, j) => pad(cells[k] || (j ? '-' : ''), cw[j])).join(' ').replace(/\s+$/, '');
     return [line(H2), ...R.map(line)].join('\n');
+  }
+
+  /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
+  const NEG_PART = /^(?:-|\(-\)|neg(?:ative)?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|pending|not received|not collected|rejected|N\/?A|<\s*\d[\d.]*)$/i;
+  function pathoPositive(label, res) {
+    const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
+    const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+    if (!parts.some((p) => !NEG_PART.test(p))) return false;
+    // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
+    if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
+    return true;
+  }
+
+  /* ---------- 常見醫學名詞縮寫（使用者 2026-12-09：交班單看得眼花，能縮寫的縮寫） ---------- */
+  // 只換整個詞組（前後不是字母），長的詞組先換；「Type 2 diabetes mellitus (T2DM)」換完會變「T2DM」
+  const ABBR = [
+    ['T2DM', 'type 2 diabetes mellitus|type II diabetes mellitus|diabetes mellitus,? type 2|diabetes mellitus,? type II|type 2 DM|type II DM|DM,? type 2|DM,? type II'],
+    ['T1DM', 'type 1 diabetes mellitus|type I diabetes mellitus|diabetes mellitus,? type 1|type 1 DM'],
+    ['DM', 'diabetes mellitus'], ['DKA', 'diabetic ketoacidosis'], ['HHS', 'hyperosmolar hyperglycemic state'],
+    ['HCVD', 'hypertensive cardiovascular disease'], ['HHD', 'hypertensive heart disease'], ['PH', 'pulmonary hypertension'], ['HTN', 'hypertension'],
+    ['HLD', 'hyperlipidemia'], ['DLP', 'dyslipidemia'],
+    ['CAD', 'coronary artery disease'], ['ACS', 'acute coronary syndrome'],
+    ['NSTEMI', 'non-ST[- ]?(?:segment )?elevation myocardial infarction'], ['STEMI', 'ST[- ]?(?:segment )?elevation myocardial infarction'],
+    ['AMI', 'acute myocardial infarction'], ['MI', 'myocardial infarction'],
+    ['PCI', 'percutaneous coronary intervention'], ['CABG', 'coronary artery bypass graft(?:ing)?'],
+    ['HFrEF', 'heart failure with reduced ejection fraction'], ['HFmrEF', 'heart failure with mildly reduced ejection fraction'], ['HFpEF', 'heart failure with preserved ejection fraction'],
+    ['CHF', 'congestive heart failure'], ['ADHF', 'acute decompensated heart failure'], ['HF', 'heart failure'],
+    ['LVEF', 'left ventricular ejection fraction'], ['EF', 'ejection fraction'],
+    ['AF', 'atrial fibrillation'], ['AFL', 'atrial flutter'], ['RVR', 'rapid ventricular response'], ['PSVT', 'paroxysmal supraventricular tachycardia'],
+    ['VT', 'ventricular tachycardia'], ['VF', 'ventricular fibrillation'], ['SSS', 'sick sinus syndrome'], ['CAVB', 'complete (?:atrioventricular|AV) block'],
+    ['PPM', 'permanent pacemaker'], ['ICD', 'implantable cardioverter[- ]defibrillator'],
+    ['AS', 'aortic (?:valve )?stenosis'], ['AR', 'aortic (?:valve )?regurgitation'], ['MR', 'mitral (?:valve )?regurgitation'], ['TR', 'tricuspid (?:valve )?regurgitation'],
+    ['PAOD', 'peripheral arterial occlusive disease'], ['PAD', 'peripheral arter(?:y|ial) disease'], ['AAA', 'abdominal aortic aneurysm'],
+    ['DVT', 'deep vein thrombosis|deep venous thrombosis'], ['PE', 'pulmonary embolism'], ['VTE', 'venous thromboembolism'],
+    ['CPR', 'cardiopulmonary resuscitation'], ['ROSC', 'return of spontaneous circulation'], ['IHCA', 'in-hospital cardiac arrest'], ['OHCA', 'out-of-hospital cardiac arrest'],
+    ['AECOPD', 'acute exacerbation of chronic obstructive pulmonary disease|acute exacerbation of COPD'], ['COPD', 'chronic obstructive pulmonary disease'],
+    ['ARDS', 'acute respiratory distress syndrome'], ['OSA', 'obstructive sleep apnea'], ['ILD', 'interstitial lung disease'], ['IPF', 'idiopathic pulmonary fibrosis'],
+    ['HAP', 'hospital[- ]acquired pneumonia'], ['CAP', 'community[- ]acquired pneumonia'], ['VAP', 'ventilator[- ]associated pneumonia'], ['HCAP', 'health ?care[- ]associated pneumonia'],
+    ['PJP', 'pneumocystis(?: jirovecii)? pneumonia'], ['URI', 'upper respiratory (?:tract )?infection'],
+    ['ETT', 'endotracheal tube'], ['HFNC', 'high[- ]flow nasal cannula'], ['NIPPV', 'non-?invasive positive pressure ventilation'],
+    ['CKD', 'chronic kidney disease'], ['ESRD', 'end[- ]stage renal disease'], ['ESKD', 'end[- ]stage kidney disease'], ['AKI', 'acute kidney injury'],
+    ['CRRT', 'continuous renal replacement therapy'], ['CVVH', 'continuous veno-?venous hemofiltration'], ['HD', 'hemodialysis'],
+    ['CAUTI', 'catheter[- ]associated urinary tract infection'], ['UTI', 'urinary tract infection'], ['APN', 'acute pyelonephritis'],
+    ['BPH', 'benign prostatic (?:hyperplasia|hypertrophy)'],
+    ['UGIB', 'upper gastrointestinal (?:bleeding|hemorrhage)|upper GI (?:bleeding|hemorrhage)'], ['LGIB', 'lower gastrointestinal (?:bleeding|hemorrhage)|lower GI (?:bleeding|hemorrhage)'],
+    ['GIB', 'gastrointestinal (?:bleeding|hemorrhage)|GI (?:bleeding|hemorrhage)'], ['GI', 'gastrointestinal'],
+    ['PUD', 'peptic ulcer disease'], ['GERD', 'gastro-?esophageal reflux disease'], ['IBD', 'inflammatory bowel disease'], ['SBO', 'small bowel obstruction'],
+    ['HCC', 'hepatocellular carcinoma'], ['LC', 'liver cirrhosis'], ['HE', 'hepatic encephalopathy'], ['SBP', 'spontaneous bacterial peritonitis'],
+    ['CHB', 'chronic hepatitis B'], ['CHC', 'chronic hepatitis C'], ['HBV', 'hepatitis B virus'], ['HCV', 'hepatitis C virus'],
+    ['EGD', 'esophagogastroduodenoscopy'], ['ERCP', 'endoscopic retrograde cholangiopancreatography'], ['EUS', 'endoscopic ultrasound'],
+    ['PTGBD', 'percutaneous transhepatic gall ?bladder drainage'], ['PTBD', 'percutaneous transhepatic biliary drainage'], ['PTCD', 'percutaneous transhepatic cholangi(?:al|o) drainage'],
+    ['TACE', 'trans-?arterial chemoembolization'], ['RFA', 'radiofrequency ablation'], ['PEG', 'percutaneous endoscopic gastrostomy'], ['NGT', 'nasogastric tube'],
+    ['IAI', 'intra-?abdominal infection'], ['CDI', 'clostridi(?:oides|um) difficile infection'],
+    ['CVA', 'cerebrovascular accident'], ['TIA', 'transient ischemic attack'], ['ICH', 'intracerebral hemorrhage|intracranial hemorrhage'],
+    ['SAH', 'subarachnoid hemorrhage'], ['SDH', 'subdural (?:hemorrhage|hematoma)'], ['EDH', 'epidural hematoma'], ['TBI', 'traumatic brain injury'],
+    ['IICP', 'increased intracranial pressure'], ['GCS', 'glasgow coma scale'], ['PD', "parkinson'?s disease|parkinson disease"],
+    ['MRSA', 'methicillin[- ]resistant staphylococcus aureus'], ['MSSA', 'methicillin[- ](?:sensitive|susceptible) staphylococcus aureus'],
+    ['VRE', 'vancomycin[- ]resistant enterococc(?:us|i)'], ['CRAB', 'carbapenem[- ]resistant acinetobacter baumannii'], ['CRKP', 'carbapenem[- ]resistant klebsiella pneumoniae'],
+    ['CRPA', 'carbapenem[- ]resistant pseudomonas aeruginosa'], ['CRE', 'carbapenem[- ]resistant enterobacter(?:iaceae|ales)'], ['ESBL', 'extended[- ]spectrum beta[- ]lactamase'],
+    ['CRBSI', 'catheter[- ]related blood ?stream infection'], ['CLABSI', 'central line[- ]associated blood ?stream infection'], ['BSI', 'blood ?stream infection'],
+    ['SSTI', 'skin and soft tissue infection'], ['IE', 'infective endocarditis'], ['FUO', 'fever of unknown origin'],
+    ['CMV', 'cytomegalovirus'], ['EBV', 'epstein[- ]barr virus'], ['HIV', 'human immunodeficiency virus'], ['HSV', 'herpes simplex virus'], ['VZV', 'varicella[- ]zoster virus'],
+    ['NTM', 'non-?tuberculous mycobacteri(?:a|um)'], ['TB', 'tuberculosis'], ['DIC', 'disseminated intravascular coagulation'], ['SIRS', 'systemic inflammatory response syndrome'],
+    ['AML', 'acute myeloid leukemia'], ['ALL', 'acute lymphoblastic leukemia'], ['CML', 'chronic myeloid leukemia'], ['CLL', 'chronic lymphocytic leukemia'],
+    ['MDS', 'myelodysplastic syndromes?'], ['MM', 'multiple myeloma'], ['DLBCL', 'diffuse large B[- ]cell lymphoma'], ['NHL', 'non-?hodgkin lymphoma'],
+    ['NSCLC', 'non-small[- ]cell lung (?:cancer|carcinoma)'], ['SCLC', 'small[- ]cell lung (?:cancer|carcinoma)'], ['SCC', 'squamous cell carcinoma'],
+    ['IDA', 'iron deficiency anemia'], ['ITP', 'immune thrombocytopenia|idiopathic thrombocytopenic purpura'], ['TTP', 'thrombotic thrombocytopenic purpura'],
+    ['HLH', 'hemophagocytic lymphohistiocytosis'], ['GVHD', 'graft[- ]versus[- ]host disease'], ['HSCT', 'hematopoietic stem cell transplantation'],
+    ['CCRT', 'concurrent chemoradiotherapy|concurrent chemoradiation(?: therapy)?'], ['RT', 'radiotherapy|radiation therapy'],
+    ['SLE', 'systemic lupus erythematosus'], ['RA', 'rheumatoid arthritis'], ['SIADH', 'syndrome of inappropriate antidiuretic hormone(?: secretion)?'],
+    ['DNR', 'do not resuscitate|do-not-resuscitate'], ['ICU', 'intensive care unit'], ['ED', 'emergency department'],
+    ['CT', 'computed tomography'], ['MRI', 'magnetic resonance imaging'], ['CXR', 'chest x-?ray|chest radiograph(?:y)?'],
+    ['SOB', 'shortness of breath'], ['DOE', 'dyspnea on exertion'], ['N/V', 'nausea (?:and|&) vomiting'], ['ADL', 'activities of daily living'],
+    ['RUL', 'right upper lobe'], ['RML', 'right middle lobe'], ['RLL', 'right lower lobe'], ['LUL', 'left upper lobe'], ['LLL', 'left lower lobe'],
+    ['s/p', 'status post'],
+  ];
+  // 詞組裡的空白、連字號都可以是任何空白或連字號；每個別名各自一條規則，最長的先換
+  // 字元集 [...] 裡的不動；「-?」「 ?」是可有可無
+  const loose = (a) => {
+    let out = '', inSet = false;
+    for (let i = 0; i < a.length; i++) {
+      const c = a[i];
+      if (c === '[' ) inSet = true; else if (c === ']') inSet = false;
+      if (!inSet && (c === ' ' || c === '-')) { if (a[i + 1] === '?') { out += '[\\s-]*'; i++; } else out += '[\\s-]+'; continue; }
+      out += c;
+    }
+    return out;
+  };
+  // 只切最外層的「|」（括號裡的是同一個別名的變化）
+  const topAlts = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (c === '(') depth++; else if (c === ')') depth--; if (c === '|' && !depth) out.push(''); else out[out.length - 1] += c; } return out; };
+  const ABBR_RE = ABBR.flatMap(([ab, alts]) => topAlts(alts).map((a) => ({ ab, len: a.length, re: new RegExp(`(?<![A-Za-z])(?:${loose(a)})(?![A-Za-z])`, 'gi') })))
+    .sort((a, b) => b.len - a.len);
+  function abbreviate(text) {
+    let t = String(text || '');
+    for (const { ab, re } of ABBR_RE) t = t.replace(re, ab);
+    // 「T2DM (T2DM)」「(HAP) HAP」這種原本就附縮寫的，只留一個
+    return t.replace(/\b([A-Za-z][\w/]{1,6})\s*\(\s*\1\s*\)/g, '$1');
+  }
+
+  /* ---------- 影像的短名稱（使用者 2026-12-09）：X 光寫 CXR、KUB，CT 這類寫 CT-Abdomen、CT-Brain ---------- */
+  const REGION = [
+    ['Brain', /brain|\bhead\b|skull|cranial|\bIAC\b/i], ['C-spine', /C-?spine|cervical\s+spine/i], ['T-spine', /T-?spine|thoracic\s+spine/i],
+    ['L-spine', /L-?spine|LS-?spine|lumbar/i], ['Spine', /\bspine\b|spinal/i], ['Neck', /\bneck\b|larynx|pharynx/i], ['Sinus', /sinus|\bPNS\b/i],
+    ['Orbit', /orbit/i], ['Face', /facial|\bface\b|mandible|nasal\s+bone|maxill/i], ['Coronary', /coronary/i], ['Aorta', /aorta|aortic/i],
+    ['Chest', /chest|thorax|thoracic|\blung|\bCXR\b/i], ['Abdomen', /abdomen|abdominal|\babd\b|\bKUB\b/i],
+    ['Liver', /liver|hepat/i], ['Pancreas', /pancrea/i], ['Kidney', /kidney|renal/i], ['Pelvis', /pelvis|pelvic/i],
+    ['Hip', /\bhip/i], ['Knee', /knee/i], ['Shoulder', /shoulder/i], ['Elbow', /elbow/i], ['Wrist', /wrist/i], ['Hand', /\bhand|finger/i],
+    ['Ankle', /ankle/i], ['Foot', /\bfoot|\bfeet|\btoe/i], ['Femur', /femur|thigh/i], ['Leg', /tibia|fibula|\bleg\b/i], ['Arm', /humerus|forearm|\barm\b/i],
+    ['Thyroid', /thyroid/i], ['Breast', /breast/i], ['Scrotum', /scrot|testi/i], ['Carotid', /carotid/i], ['Heart', /heart|cardiac/i], ['Extremity', /extremit|limb/i],
+  ];
+  const LIMB = new Set(['Hip', 'Knee', 'Shoulder', 'Elbow', 'Wrist', 'Hand', 'Ankle', 'Foot', 'Femur', 'Leg', 'Arm', 'Extremity']);
+  /** 報告標題 → { name, xray }。xray 為真的是一般 X 光（交班單每種只留最近 3 次） */
+  function imgName(title) {
+    const t = String(title || '').replace(/\s+/g, ' ').trim();
+    const mod = /\bPET\b/i.test(t) ? 'PET'
+      : /\bCTA\b|\bCT\s*angio/i.test(t) ? 'CTA'
+        : /\bCT\b|computed\s+tomograph/i.test(t) ? 'CT'
+          : /\bMRA\b/i.test(t) ? 'MRA'
+            : /\bMRI?\b|magnetic\s+resonance/i.test(t) ? 'MRI'
+              : /\bTEE\b|trans-?esophageal\s+echo/i.test(t) ? 'TEE'
+                : /echocardiog|\becho\b/i.test(t) ? 'Echo'
+                  : /sono|ultraso|doppler|\bUS\b/i.test(t) ? 'Sono'
+                    : /scan|scintig|SPECT|nuclear|angiog|emboli[sz]ation|fluoro|esophagogram|barium|\bUGI\b|cholangiog|venogra|series|study|guided|drainage|biopsy|\bDSA\b|mammogra|densitometry|\bBMD\b/i.test(t) ? ''
+                      : 'XR';
+    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false };
+    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false };
+    let regs = REGION.filter(([, re]) => re.test(t)).map(([r]) => r);
+    if (regs.includes('Abdomen')) regs = regs.filter((r) => !['Liver', 'Pancreas', 'Kidney', 'Pelvis'].includes(r)); // CT abdomen 本來就含骨盆
+    if (regs.some((r) => /^[CTL]-spine$/.test(r))) regs = regs.filter((r) => r !== 'Spine');
+    if (regs.includes('Chest') && !/chest|thorax|\blung|\bCXR\b/i.test(t)) regs = regs.filter((r) => r !== 'Chest'); // 只有「thoracic spine」
+    regs = regs.slice(0, 2);
+    const side = /\b(?:bil(?:ateral)?|both)\b/i.test(t) ? 'Bil ' : /\b(?:rt|right|R't)\b/i.test(t) ? 'Rt ' : /\b(?:lt|left|L't)\b/i.test(t) ? 'Lt ' : '';
+    const reg = regs.map((r) => (LIMB.has(r) ? side + r : r)).join('/');
+    if (mod === 'XR') {
+      if (!reg) return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: true };
+      if (reg === 'Chest') return { name: 'CXR', xray: true };
+      if (reg === 'Abdomen') return { name: 'KUB', xray: true };
+      if (/^[CTL]-spine$|^Spine$/.test(reg)) return { name: reg, xray: true };
+      return { name: 'XR-' + reg, xray: true };
+    }
+    return { name: reg ? `${mod}-${reg}` : mod, xray: false };
   }
 
   /* ---------- 對齊的小表格（Abx、Meds） ---------- */
@@ -6666,7 +6811,7 @@ const PNW_HANDOFF_CORE = (() => {
       + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
   }
 
-  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw };
+  return { kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -6848,11 +6993,17 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const tubes = (d.tubes.v || []).map((t) => `${t.name.replace(/[（(].*$/, '').trim() || t.name}${fin(t.since) ? ` since ${md(t.since)} (D${dayNo(t.since, now)})` : ''}`);
     const fromNote = (k) => (bk[k] || []).map((s) => s.replace(/^\[[^\]]*\]\n?/, '')).join('\n').trim();
     const pnRes = labsProcessed(d);
-    const pacsIn = (d.pacs.v || []).filter((x) => x.ms >= Math.max(now - 21 * DAY, (fin(d.admMs) ? d.admMs : 0) - 2 * DAY)).sort((a, b) => a.ms - b.ms);
-    const imgKind = (t) => (/chest|cxr/i.test(t) && !/\bCT\b/i.test(t) ? 'CXR' : /\bCT\b/i.test(t) ? 'CT' : /MR/i.test(t) ? 'MRI' : /echo/i.test(t) ? 'Echo' : /sono|ultra/i.test(t) ? 'Sono' : /KUB|abdomen/i.test(t) ? 'KUB' : 'Image');
-    const img = new Map();
-    for (const x of pacsIn) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${md(x.ms)}> ${x.title}: ${(x.imp || '').slice(0, 300)}`); }
-    for (const x of pnRes ? pnRes.image : []) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${x.md}> ${x.title}: pending`); }
+    // 影像（使用者 2026-12-09）：一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB；CT、MRI、超音波這類整個住院期間都留，
+    // 名稱寫 CT-Abdomen、CT-Brain。全部放在同一段 [Image]，照日期排
+    const imgFrom = (fin(d.admMs) ? d.admMs : now - 21 * DAY) - 2 * DAY;
+    const imgs = [];
+    for (const x of d.pacs.v || []) if (x.ms >= imgFrom) imgs.push({ ms: x.ms, md: md(x.ms), ...C.imgName(x.title), res: (x.imp || '').slice(0, 300) });
+    for (const x of pnRes ? pnRes.image : []) { const m = String(x.md).match(/^(\d{1,2})\/(\d{1,2})/); imgs.push({ ms: m ? C.msOf(+m[1], +m[2], now) + DAY - 1 : now, md: x.md, ...C.imgName(x.title), res: 'pending' }); }
+    imgs.sort((a, b) => a.ms - b.ms);
+    const seenImg = new Set();
+    const imgU = imgs.filter((x) => { const key = `${x.md}|${x.name}|${x.res}`; if (seenImg.has(key)) return false; seenImg.add(key); return true; });
+    const imgLines = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3)
+      .map((x) => `<${x.md}> ${x.name}: ${x.res}`);
     const colD = join(
       sec('V/S', vs),
       sec('PE', fromNote('pe').slice(0, 800)),
@@ -6860,7 +7011,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
       sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
-      ...[...img].map(([k, ls]) => sec(k, ls.join('\n'))),
+      sec('Image', imgLines.join('\n')),
       ...(bk.exam || []), ...(bk.code || []),
     );
 
@@ -6892,7 +7043,9 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const dayNum = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? +m[1] * 100 + +m[2] : NaN; };
     const sortOrd = (day) => { const o = ord(day); return o > todayOrd + 1 ? o - 372 : o; };
     const pathoAll = pnRes ? [...pnRes.pathogen, ...pulled.hits.map((h) => ({ ...h, day: dayNum(h.md) })).filter((h) => fin(h.day))].sort((a, b) => sortOrd(a.day) - sortOrd(b.day)) : [];
-    const patho = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7)).map((e) => `<${e.md}> ${e.label}: ${dedupe(e.res)}`);
+    const pathoE = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7));
+    // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
+    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${dedupe(e.res)}`);
     const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
 
     /* G：Lab */
@@ -6904,8 +7057,10 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const yOrd = (mdS) => { const o = mdOrd(mdS); return o > todayOrd + 1 ? o - 372 : o; }; // 比今天晚的月日是去年
     const labDays = pnRes && pnRes.lab ? [...String(pulled.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
     const lastDraw = labDays.length ? Math.max(...labDays) : NaN;
+    // 高的值後面加「↑」、低的加「↓」（使用者 2026-12-09；Sheet 端的 Apps Script 依標記上色）。
+    // 判定用檢驗整理給工作畫面的同一份（項目、抽血日、值都對上才標）
     const labTxt = fin(lastDraw) && lastDraw >= todayOrd - 14
-      ? C.trimLab(pulled.lab, { keep: 3, keepPending: (x) => within(x, 7), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
+      ? C.trimLab(pulled.lab, { keep: 3, keepPending: (x) => within(x, 7), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); }, level: labLevel(d) })
       : '';
     const colG = pnRes && pnRes.lab ? '[Lab]\n' + (labTxt || '-') : '';
 
@@ -6919,6 +7074,28 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const audit = d.ledger ? d.ledger.audit.map((a) => `No ${a.no} ${a.dept}：${a.msg}`) : (d.labs.v ? ['檢驗帳本沒有建立，Pathogen 與 pending 可能不完整'] : []);
     if (pnRes && pnRes.warn) audit.push(...pnRes.warn);
     return { cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+  }
+  // 檢驗整理的結構化資料（工作畫面 Lab 表格上色用的同一份）：欄名＋抽血日＋值 → 'hi'｜'lo'｜null
+  function labLevel(d) {
+    const s = d.labs.v && d.labs.v.summary;
+    if (!s) return null;
+    const by = new Map();
+    for (const set of [s.blood, ...Object.values(s.special || {})]) {
+      if (!set) continue;
+      for (const it of set.items) set.dates.forEach((k, i) => {
+        const v = it.vals[i]; if (!v) return;
+        const key = `${it.name}|${String(k).split(' ')[0]}`;
+        if (!by.has(key)) by.set(key, []);
+        by.get(key).push({ k: String(k), v: String(v).trim(), lv: it.level[i] });
+      });
+    }
+    return (col, rowLabel, val) => {
+      const [day, tm] = String(rowLabel).split(' ');
+      let hit = (by.get(`${col}|${day}`) || []).filter((x) => x.v === String(val).trim());
+      if (tm && hit.some((x) => x.k.endsWith(tm))) hit = hit.filter((x) => x.k.endsWith(tm));
+      const lv = hit.map((x) => x.lv).find((l) => l === 'high' || l === 'low');
+      return lv === 'high' ? 'hi' : lv === 'low' ? 'lo' : null;
+    };
   }
   function labsProcessed(d) {
     const sum = d.labs.v && d.labs.v.summary;
@@ -7005,6 +7182,8 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       const cols = r.res.cols.slice();
       const c = courseOf(r.res);
       cols[2] = c.text;
+      // 診斷、Course、Condition、計畫：常見醫學名詞換成縮寫（T2DM、HAP…）；表格欄（Abx、Lab、Meds）不動，免得對不齊
+      for (const k of [1, 2, 3, 4]) cols[k] = C.abbreviate(cols[k]);
       return cols;
     });
   }

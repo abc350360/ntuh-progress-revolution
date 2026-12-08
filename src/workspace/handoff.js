@@ -175,11 +175,17 @@
     const tubes = (d.tubes.v || []).map((t) => `${t.name.replace(/[（(].*$/, '').trim() || t.name}${fin(t.since) ? ` since ${md(t.since)} (D${dayNo(t.since, now)})` : ''}`);
     const fromNote = (k) => (bk[k] || []).map((s) => s.replace(/^\[[^\]]*\]\n?/, '')).join('\n').trim();
     const pnRes = labsProcessed(d);
-    const pacsIn = (d.pacs.v || []).filter((x) => x.ms >= Math.max(now - 21 * DAY, (fin(d.admMs) ? d.admMs : 0) - 2 * DAY)).sort((a, b) => a.ms - b.ms);
-    const imgKind = (t) => (/chest|cxr/i.test(t) && !/\bCT\b/i.test(t) ? 'CXR' : /\bCT\b/i.test(t) ? 'CT' : /MR/i.test(t) ? 'MRI' : /echo/i.test(t) ? 'Echo' : /sono|ultra/i.test(t) ? 'Sono' : /KUB|abdomen/i.test(t) ? 'KUB' : 'Image');
-    const img = new Map();
-    for (const x of pacsIn) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${md(x.ms)}> ${x.title}: ${(x.imp || '').slice(0, 300)}`); }
-    for (const x of pnRes ? pnRes.image : []) { const k = imgKind(x.title); if (!img.has(k)) img.set(k, []); img.get(k).push(`<${x.md}> ${x.title}: pending`); }
+    // 影像（使用者 2026-12-09）：一般 X 光每種只留最近 3 次，名稱寫 CXR、KUB；CT、MRI、超音波這類整個住院期間都留，
+    // 名稱寫 CT-Abdomen、CT-Brain。全部放在同一段 [Image]，照日期排
+    const imgFrom = (fin(d.admMs) ? d.admMs : now - 21 * DAY) - 2 * DAY;
+    const imgs = [];
+    for (const x of d.pacs.v || []) if (x.ms >= imgFrom) imgs.push({ ms: x.ms, md: md(x.ms), ...C.imgName(x.title), res: (x.imp || '').slice(0, 300) });
+    for (const x of pnRes ? pnRes.image : []) { const m = String(x.md).match(/^(\d{1,2})\/(\d{1,2})/); imgs.push({ ms: m ? C.msOf(+m[1], +m[2], now) + DAY - 1 : now, md: x.md, ...C.imgName(x.title), res: 'pending' }); }
+    imgs.sort((a, b) => a.ms - b.ms);
+    const seenImg = new Set();
+    const imgU = imgs.filter((x) => { const key = `${x.md}|${x.name}|${x.res}`; if (seenImg.has(key)) return false; seenImg.add(key); return true; });
+    const imgLines = imgU.filter((x, i) => !x.xray || imgU.slice(i + 1).filter((y) => y.xray && y.name === x.name).length < 3)
+      .map((x) => `<${x.md}> ${x.name}: ${x.res}`);
     const colD = join(
       sec('V/S', vs),
       sec('PE', fromNote('pe').slice(0, 800)),
@@ -187,7 +193,7 @@
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
       sec('Nutrition', [...(d.diet.v || []), fromNote('nutrition')].filter(Boolean).join('\n')),
-      ...[...img].map(([k, ls]) => sec(k, ls.join('\n'))),
+      sec('Image', imgLines.join('\n')),
       ...(bk.exam || []), ...(bk.code || []),
     );
 
@@ -219,7 +225,9 @@
     const dayNum = (mdS) => { const m = String(mdS).match(/^(\d{1,2})\/(\d{1,2})$/); return m ? +m[1] * 100 + +m[2] : NaN; };
     const sortOrd = (day) => { const o = ord(day); return o > todayOrd + 1 ? o - 372 : o; };
     const pathoAll = pnRes ? [...pnRes.pathogen, ...pulled.hits.map((h) => ({ ...h, day: dayNum(h.md) })).filter((h) => fin(h.day))].sort((a, b) => sortOrd(a.day) - sortOrd(b.day)) : [];
-    const patho = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7)).map((e) => `<${e.md}> ${e.label}: ${dedupe(e.res)}`);
+    const pathoE = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7));
+    // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
+    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${dedupe(e.res)}`);
     const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
 
     /* G：Lab */
@@ -231,8 +239,10 @@
     const yOrd = (mdS) => { const o = mdOrd(mdS); return o > todayOrd + 1 ? o - 372 : o; }; // 比今天晚的月日是去年
     const labDays = pnRes && pnRes.lab ? [...String(pulled.lab).matchAll(/^(\d{1,2}\/\d{1,2})\s/gm)].map((m) => yOrd(m[1])).filter(fin) : [];
     const lastDraw = labDays.length ? Math.max(...labDays) : NaN;
+    // 高的值後面加「↑」、低的加「↓」（使用者 2026-12-09；Sheet 端的 Apps Script 依標記上色）。
+    // 判定用檢驗整理給工作畫面的同一份（項目、抽血日、值都對上才標）
     const labTxt = fin(lastDraw) && lastDraw >= todayOrd - 14
-      ? C.trimLab(pulled.lab, { keep: 3, keepPending: (x) => within(x, 7), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); } })
+      ? C.trimLab(pulled.lab, { keep: 3, keepPending: (x) => within(x, 7), keepRow: (x) => { const o = yOrd(x); return !fin(o) || (o <= lastDraw && o >= lastDraw - 7); }, level: labLevel(d) })
       : '';
     const colG = pnRes && pnRes.lab ? '[Lab]\n' + (labTxt || '-') : '';
 
@@ -246,6 +256,28 @@
     const audit = d.ledger ? d.ledger.audit.map((a) => `No ${a.no} ${a.dept}：${a.msg}`) : (d.labs.v ? ['檢驗帳本沒有建立，Pathogen 與 pending 可能不完整'] : []);
     if (pnRes && pnRes.warn) audit.push(...pnRes.warn);
     return { cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+  }
+  // 檢驗整理的結構化資料（工作畫面 Lab 表格上色用的同一份）：欄名＋抽血日＋值 → 'hi'｜'lo'｜null
+  function labLevel(d) {
+    const s = d.labs.v && d.labs.v.summary;
+    if (!s) return null;
+    const by = new Map();
+    for (const set of [s.blood, ...Object.values(s.special || {})]) {
+      if (!set) continue;
+      for (const it of set.items) set.dates.forEach((k, i) => {
+        const v = it.vals[i]; if (!v) return;
+        const key = `${it.name}|${String(k).split(' ')[0]}`;
+        if (!by.has(key)) by.set(key, []);
+        by.get(key).push({ k: String(k), v: String(v).trim(), lv: it.level[i] });
+      });
+    }
+    return (col, rowLabel, val) => {
+      const [day, tm] = String(rowLabel).split(' ');
+      let hit = (by.get(`${col}|${day}`) || []).filter((x) => x.v === String(val).trim());
+      if (tm && hit.some((x) => x.k.endsWith(tm))) hit = hit.filter((x) => x.k.endsWith(tm));
+      const lv = hit.map((x) => x.lv).find((l) => l === 'high' || l === 'low');
+      return lv === 'high' ? 'hi' : lv === 'low' ? 'lo' : null;
+    };
   }
   function labsProcessed(d) {
     const sum = d.labs.v && d.labs.v.summary;
@@ -332,6 +364,8 @@
       const cols = r.res.cols.slice();
       const c = courseOf(r.res);
       cols[2] = c.text;
+      // 診斷、Course、Condition、計畫：常見醫學名詞換成縮寫（T2DM、HAP…）；表格欄（Abx、Lab、Meds）不動，免得對不齊
+      for (const k of [1, 2, 3, 4]) cols[k] = C.abbreviate(cols[k]);
       return cols;
     });
   }

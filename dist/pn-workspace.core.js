@@ -3805,7 +3805,9 @@ const PNW_HIS = (() => {
       // （使用者 2026-12-09：打了好幾天的療程頻率卻寫 STAT、ONCE，因為最後一筆剛好是追加的單次）。
       // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
       const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
-      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      // 「2000 mg IV Q8H keep 流速:100mL/時」「… in NS 100 mL」：稀釋與流速不寫（使用者 2026-12-09，工作畫面的帶入與交班單共用）
+      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '')
+        .replace(/[\s,;，、]*(?:\bkeep\b|\bin\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
         const pool = live.length ? live : os;

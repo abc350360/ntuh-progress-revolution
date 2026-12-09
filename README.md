@@ -84,6 +84,11 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.9.10（2026-12-09）病程頁：
+  - **[Abx] 不寫流速與稀釋液：** 藥歷處方內容的「keep 流速:100mL/時」「in NS 100 mL」在讀藥歷時（`his.js` 的 `abx()`）就去掉，工作畫面的 [Abx] 帶入、用藥清單與交班單都吃同一份（原本只有交班單有去）。
+  - **[Nutrition] 帶入：** note 有 `[Nutrition]`（或 `[Diet]`、`[Nutri]`、`[營養]`、`[飲食]`）段時，一鍵帶入與游標停在該段時的帶入列「更新 [Nutrition]」會放入飲食醫令與今天的含糖點滴、PPN／TPN，寫法和交班單一樣（`handoff-core.js` 的 `nutritionLines`）。只加不刪：已經有的行不動；同一種點滴（品名相同）劑量或頻率變了就換掉那一行，「IV ≈N kcal/d」總和換成新的；其他接在段尾。手寫的舊飲食（例如 NPO）不會自動刪。沒有這一段就不新增。
+  - 建置順序：`handoff-core.js` 移到 `page.js` 前面（病程頁也用）。
+  - 驗證：單元測試；模擬頁（free note）測過一鍵帶入的更新／新增與按第二次不重複、帶入列。**真的 HIS 還沒看過。**
 - v0.9.8（2026-12-09）交班單縮寫第三批（使用者列的加上同類的）：血管 MCA／ACA／PCA／ICA／VA／BA／PICA…（「middle cerebral artery」「middle cerebral a.」都認）、冠狀動脈 LAD／LCX／RCA；菌名 Kp、PsA、AB、ECC、BCC、MAC、CoNS，抗藥性 CRKP／CRPA／CRAB，其餘「Carbapenem-resistant」寫 CR；WT、pIF、cIF、ChTx、DAPT、DOAC、LMWH、DES、DCB、HoTN、EVT、IVT、AIS、NIHSS、mRS、H&Y、AGE、CVC、PICC、HIVD、fx、CPCR、ECMO／VA-ECMO／VV-ECMO、HFimEF、B/C、U/C、Sp/C 等。[Pathogen] 各行現在也換縮寫（檢驗帳本寫的 K. pneumoniae → Kp、P. aeruginosa → PsA），上面的 Abx 表照舊不動。只有假資料測試（`tests/handoff-core.test.js`），還沒在真的交班單上看過。
 - v0.9.7（2026-12-09）Gram 染色縮寫：檢驗帳本整理 GS 與培養初報時，「Gram (+) rods 3+; Gram (+) cocci in chains 3+」寫成「GPB 3+; GPC in chains 3+」。Gram (+)/(-)、Gram positive/negative、Gram-negative 都認得；cocci → C，rods／bacilli → B，coccobacilli 寫 GN／GP coccobacilli。工作畫面的 [Pathogen] 插入與全病房交班單都會變短。Epithelial cell(s) 也寫成 Epi.（Squamous epithelial cells → Squamous Epi.）。AFS 的「Acid fast bacilli - negative」寫成 Neg.（陽性寫 AFB），交班單原本會把它標 ★ 反紅；陽性判斷現在也認得「… - negative」「… not detected」「… (-)」這類結尾是陰性的寫法，這些和陰性一樣只留近 7 天。只有帳本的合成資料測試（`tests/lab-ledger.test.js`），還沒在真的報告上看過。
   - **抗生素的劑量與頻率：** 同一個藥停不到一天就併成一段療程，原本劑量與頻率取療程裡最晚開的那筆醫囑；最後一筆剛好是追加的 STAT／ONCE 時，打了好幾天的療程會寫成 STAT、ONCE。現在有常規醫囑就取最新的常規醫囑；整段都是單次醫囑（例如每次透析開一次 ONCE）才寫最新那筆，後面加「×次數」。工作畫面同一個函式。只有在程式裡看過原因，**那位病人的藥歷沒有實際對過**。

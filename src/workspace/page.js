@@ -51,7 +51,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   root.innerHTML = `<style>${PNW_CSS}</style>${PNW_VIEW.SHELL}`;
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
-  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
+  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
   // 檢驗帳本（報告頁×未發送檢驗進度×醫囑，以檢體單號對帳）。未發送頁或醫囑沒載入時給 null，帳本就不判斷 pending／not collected
   M.ledger = () => {
     const ok = (k) => !M.loading.has(k) && !M.err[k];
@@ -487,6 +487,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const abxTa = all.find((t) => linesOf(t).some((l) => ABX_HEAD.test(l)));
     if (abxTa) { const r = abxMergeInto(abxTa); if (r.why) skip.push('Abx：' + r.why); else done.push(`${free ? '' : nm(abxTa) + ' 的 '}[Abx]（${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}）`); }
 
+    // 3c. [Nutrition]：有這一段才補（膳食醫令＋含糖點滴與靜脈營養）
+    const nuTa = all.find((t) => linesOf(t).some((l) => NUTRI_HEAD.test(l)));
+    if (nuTa) { const r = nutriMergeInto(nuTa); if (r.why) skip.push('Nutrition：' + r.why); else done.push(`${free ? '' : nm(nuTa) + ' 的 '}[Nutrition]（${nutriMsg(r)}）`); }
+
     // 4. 影像、5. 病原：跟 Lab 同一個欄位，各自一段。[Image] 接在 [Lab] 後面；[Pathogen] 接在 [Abx] 後面，沒有 [Abx] 就接在 [Lab] 後面
     if (target) {
       const pre = free ? '' : nm(target) + ' 的 ';
@@ -543,11 +547,47 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
+  /* ---------- [Nutrition]：膳食醫令＋今天的含糖點滴與靜脈營養（和交班單同一套寫法） ---------- */
+  // 只加不刪：已經有的那一行不動；同一種點滴（品名相同）劑量或頻率變了就換掉那一行；「IV ≈N kcal/d」總和換成新的；其餘接在段尾
+  const NUTRI_HEAD = /^\s*\[(?:Nutrition|Nutri|Diet|營養|飲食)\]/i;
+  const nutriItems = () => PNW_HANDOFF_CORE.nutritionLines(M.diet, (M.meds && M.meds.today) || []);
+  const nutriKey = (l) => { const t = String(l).replace(/^\s*[-.•*]\s*/, '').trim(); return /^IV\s*≈/i.test(t) ? 'IV≈' : /^[A-Za-z]/.test(t) ? t.split(/\s+\d/)[0].toLowerCase().replace(/\s+/g, ' ') : ''; };
+  const nutriMsg = (r) => [r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、');
+  function nutriMergeInto(ta) {
+    if (M.loading.has('diet') || M.loading.has('meds')) return { why: '飲食醫令或給藥紀錄還在載入' };
+    const want = nutriItems();
+    if (!want.length) return { why: M.err.diet && M.err.meds ? '飲食醫令與給藥紀錄都抓不到' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' };
+    const lines = linesOf(ta);
+    let b = block(lines, NUTRI_HEAD);
+    if (!b) return { why: 'note 裡沒有 [Nutrition] 段' };
+    const norm = (x) => String(x).replace(/^\s*[-.•*]\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    let updated = 0, added = 0;
+    for (const w of want) {
+      const cur = lines.slice(b.from, b.to);
+      if (cur.some((l) => norm(l) === norm(w))) continue;
+      const k = nutriKey(w);
+      const hit = k ? cur.findIndex((l) => nutriKey(l) === k) : -1;
+      if (hit >= 0) { const l = lines[b.from + hit]; lines[b.from + hit] = (l.match(/^\s*(?:[-.•*]\s*)?/) || [''])[0] + w; updated++; }
+      else { lines.splice(b.to, 0, w); b = { ...b, to: b.to + 1 }; added++; }
+    }
+    if (!updated && !added) return { why: '[Nutrition] 已經是最新的' };
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { updated, added };
+  }
+  function nutriMerge() {
+    const ta = (shown(picked) && linesOf(picked).some((l) => NUTRI_HEAD.test(l)) && !picked.readOnly && !picked.disabled ? picked : null) || fields().find((t) => linesOf(t).some((l) => NUTRI_HEAD.test(l)) && !t.readOnly && !t.disabled);
+    if (!ta) { view.say('note 裡沒有 [Nutrition] 段', 'warn'); return; }
+    const r = nutriMergeInto(ta);
+    view.say(r.why || `已更新${where(ta)} [Nutrition]：${nutriMsg(r)}（Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
+  }
+
   /* ---------- 帶入列：游標停在哪一段，就把那一段用得到的資料放在工作畫面最上面 ---------- */
   const SEC_KIND = [
     [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
     [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
-    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'],
+    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'], [/^(?:Nutrition|Nutri|Diet|營養|飲食)$/i, 'nutrition'],
   ];
   /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
   function sectionAt(ta) {
@@ -583,6 +623,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
       case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
       case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
+      case 'nutrition': { const ls = nutriItems(); return ls.length ? { title: '[Nutrition]', items: [{ label: '更新 [Nutrition]', act: nutriMerge, main: true, tip: '飲食醫令與今天的含糖點滴、PPN／TPN：沒寫的接在段尾，同一種點滴劑量或頻率變了就換掉那一行；其他手寫的不動' }, { label: '全部', text: ls.join('\n') }, ...ls.map((l) => ({ label: l, text: l }))] } : { title: '[Nutrition]', hint: M.loading.has('diet') || M.loading.has('meds') ? '飲食醫令與給藥紀錄載入中…' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' }; }
       case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
       default: return null;
     }
@@ -748,7 +789,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
 
   /* ---------- 抓資料 ---------- */
-  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'pacsList', 'tubes', 'meds'];
+  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'pacsList', 'tubes', 'meds', 'diet'];
   function pickBase(notes) {
     if (!notes.length) return NaN;
     const today = HIS.dayStart((+new Date()));
@@ -805,6 +846,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     pacs: () => part('pacs', S.pacs, (v) => { M.pacs = v; }),
     pacsList: () => part('pacsList', () => S.pacsList(30), (v) => { M.pacsList = v; }),
     tubes: () => part('tubes', S.tubes, (v) => { M.tubes = v; }),
+    diet: () => part('diet', S.diet, (v) => { M.diet = v; }),
     meds: () => part('meds', () => S.mar(fin(M.base) ? M.base : (+new Date()) - DAY), (v) => { M.meds = v; }),
   };
   async function load() {

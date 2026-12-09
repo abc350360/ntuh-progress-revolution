@@ -298,4 +298,30 @@ t('timeline 裡縮排的 [POCUS] 是行內標記，不是段落', () => {
   assert.strictEqual(C.bucket('[POCUS]\nno PE, IVC 15mm').exam[0], '[POCUS]\nno PE, IVC 15mm');
 });
 
+t('[Nutrition]：飲食醫令＋含糖點滴與靜脈營養（交班單與病程頁共用）', () => {
+  const today = [
+    { name: '(PPN) Bfluid 1000 mL/bag', generic: 'Amino acids 3%, Glucose 7.5%', dose: '1000 mL', route: 'IV', freq: 'QD', atc: ['B05BA10'] },
+    { name: 'Taita No.5 500 mL/btl', generic: 'Glucose', dose: '500 mL', route: 'IV', freq: 'QD', atc: [] },
+    { name: 'Glucose 50% 20 mL', generic: 'Glucose', dose: '40 mL', route: 'IV', freq: 'STAT', atc: [] },
+    { name: 'Brosym 1 g', generic: 'Cefoperazone', dose: '2 g', route: 'IV', freq: 'Q12H', atc: ['J01DD62'] },
+  ];
+  const ls = C.nutritionLines(['管灌飲食 (營養品X, 熱量1500)'], today);
+  assert.strictEqual(ls[0], '管灌飲食 (營養品X, 熱量1500)');
+  assert.ok(/^Bfluid \(PPN\) 1000 mL QD ≈\d+ kcal\/d$/.test(ls[1]), ls[1]);
+  assert.ok(/^Taita No\.5 500 mL QD/.test(ls[2]), ls[2]);
+  assert.ok(/^IV ≈\d+ kcal\/d$/.test(ls[3]) && ls.length === 4, ls.join('|'));
+  assert.deepStrictEqual(C.nutritionLines(null, null), []);
+});
+
+t('藥歷劑量不寫 keep／流速／稀釋液', () => {
+  const his = require('fs').readFileSync(require('path').join(__dirname, '../src/workspace/his.js'), 'utf8');
+  const src = his.match(/const doseOf = \(rx\) => ([\s\S]*?\.slice\(0, 60\));/)[1];
+  const doseOf = new Function('rx', 'return ' + src);
+  assert.strictEqual(doseOf('2000 mg IV Q8H keep 流速:100mL/時'), '2000 mg IV Q8H');
+  assert.strictEqual(doseOf('1 g IV Q8H 流速:100mL/時'), '1 g IV Q8H');
+  assert.strictEqual(doseOf('1 g IV Q8H,流速:100mL/時 for 7 days'), '1 g IV Q8H');
+  assert.strictEqual(doseOf('500 mg IV QD in NS 100 mL'), '500 mg IV QD');
+  assert.strictEqual(doseOf('100 mg PO BID'), '100 mg PO BID');
+});
+
 console.log(`${n} tests passed`);

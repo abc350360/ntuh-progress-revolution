@@ -3805,7 +3805,9 @@ const PNW_HIS = (() => {
       // （使用者 2026-12-09：打了好幾天的療程頻率卻寫 STAT、ONCE，因為最後一筆剛好是追加的單次）。
       // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
       const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
-      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      // 「2000 mg IV Q8H keep 流速:100mL/時」「… in NS 100 mL」：稀釋與流速不寫（使用者 2026-12-09，工作畫面的帶入與交班單共用）
+      const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '')
+        .replace(/[\s,;，、]*(?:\bkeep\b|\bin\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
         const pool = live.length ? live : os;
@@ -4080,6 +4082,697 @@ const PNW_HIS = (() => {
 if (typeof window !== 'undefined') window.PNW_HIS = PNW_HIS;
 
 const PNW_CSS = ":host {\n  all: initial;\n  --shell: #0f3540; --shell-2: #1a4855; --shell-line: #2c5b68; --on-shell: #eef5f6; --on-shell-dim: #b3cbd0;\n  --ground: #e6ecec; --panel: #ffffff; --head: #f1f5f5; --line: #cfd9da; --line-soft: #e4eaeb;\n  --ink: #12282e; --ink-2: #41585f; --ink-3: #5a7078;\n  --accent: #0b6676; --accent-ink: #084c58; --accent-bg: #dceef1; --since: #eaf5f6;\n  --hi: #ad1f2d; --hi-bg: #fde6e8; --lo: #1a59a0; --lo-bg: #e1edfa;\n  --ok: #1c6f37; --ok-bg: #dff2e3; --warn: #7d5200; --warn-bg: #fbecc8; --mute-bg: #e9eeee;\n  --ui: \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"PingFang TC\", system-ui, sans-serif;\n  --ease: cubic-bezier(.16, 1, .3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\n* { scrollbar-width: thin; scrollbar-color: #b4c3c6 transparent; }\n::selection { background: #b9dfe6; color: var(--ink); }\nbutton, select { font: inherit; color: inherit; cursor: pointer; }\n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }\nh2, p, ul { margin: 0; padding: 0; }\nul { list-style: none; }\n.ic { width: 16px; height: 16px; flex: none; }\n\n.dock {\n  position: fixed; top: 0; right: 0; bottom: 0; width: var(--dock-w, 1220px); z-index: 2147483000;\n  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr);\n  background: var(--ground); color: var(--ink); border-left: 1px solid #7f979c;\n  font: 13px/1.45 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-align: left;\n}\n.dock[hidden] { display: none; }\n.reopen {\n  position: fixed; right: 0; top: 40%; z-index: 2147483000; writing-mode: vertical-rl;\n  padding: 10px 5px; border: 0; border-radius: 6px 0 0 6px; background: var(--shell); color: var(--on-shell); font: 600 13px var(--ui); letter-spacing: .1em;\n}\n.reopen[hidden] { display: none; }\n\n/* 工具列 */\n.bar { display: flex; align-items: center; gap: 10px; height: 38px; min-width: 0; padding: 0 8px 0 12px; background: var(--shell); color: var(--on-shell); white-space: nowrap; }\n.bar > * { flex: none; }\n.bar :focus-visible { outline-color: #9fe0ea; }\n.bar b { font-size: 14px; font-weight: 650; }\n.bar .dim { color: var(--on-shell-dim); font-size: 12px; }\n.bar .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--on-shell-dim); font-size: 12.5px; }\n.bar .status.done { color: #c9f1c9; font-weight: 600; }\n.bar .status.warn { color: #ffd98a; font-weight: 600; }\n.bar select { height: 26px; max-width: 210px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font-size: 12.5px; padding: 0 4px; }\n.seg { display: flex; border: 1px solid var(--shell-line); border-radius: 5px; overflow: hidden; }\n.seg button { border: 0; background: none; color: var(--on-shell-dim); padding: 3px 9px; font-size: 12.5px; }\n.seg button + button { border-left: 1px solid var(--shell-line); }\n.seg button:hover { color: var(--on-shell); background: var(--shell-2); }\n.seg button[aria-pressed=\"true\"] { background: var(--on-shell); color: var(--shell); font-weight: 600; }\n.bar-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--shell-line); border-radius: 5px; background: none; color: var(--on-shell); font-size: 12.5px; }\n.bar-btn:hover { background: var(--shell-2); }\n.bar-btn[aria-pressed=\"true\"] { background: var(--shell-2); border-color: #5d8d99; }\n\n/* 時間軸 */\n.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }\n.tl-legend { background: var(--head); border-right: 1px solid var(--line); }\n.tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }\n.tl-leg:first-child { border-top: 0; }\n.tl-leg .n { width: 38px; color: var(--ink-2); font-size: 12px; flex: none; }\n.tl-leg .v { font-size: 14px; font-weight: 650; }\n.tl-leg .v.hi { color: var(--hi); }\n.tl-leg .v.lo { color: var(--lo); }\n.tl-leg .s { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.abx { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding-top: 2px; }\n.tl-leg.abx div { display: flex; gap: 8px; height: 17px; align-items: center; font-size: 12px; overflow: hidden; }\n.tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }\n.tl-leg .ib { margin-left: auto; }\n.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }\n.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }\n.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .v small { font-size: 12px; font-weight: 600; }\n/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */\n.tl-leg .v.sv1 { color: #8a6200; }\n.tl-leg .v.sv2 { color: #b34a00; }\n.tl-leg .v.sv3 { color: var(--hi); }\n.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }\n.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }\n.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }\n.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }\n.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }\n.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }\n.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }\n.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }\n.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }\n.tl-plot { position: relative; min-width: 0; }\n#tlSvg { display: block; width: 100%; }\n#tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }\n.tl-since { fill: var(--since); }\n.tl-sep { stroke: var(--line-soft); }\n.tl-day { stroke: var(--line); }\n.tl-tick { stroke: var(--line-soft); }\n.tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }\n.tl-z.z1 { fill: #f2c94c; opacity: .2; }\n.tl-z.z2 { fill: #f2994a; opacity: .22; }\n.tl-z.z3 { fill: #eb5757; opacity: .18; }\n.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }\n.tl-bprib { fill: #6f8f98; opacity: .22; }\n.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }\n.tl-news.n0 { fill: #dfe7e8; }\n.tl-news.n1 { fill: #f7d774; }\n.tl-news.n2 { fill: #f08a3c; }\n.tl-news.n3 { fill: #c4232f; }\n#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }\n#tlSvg text.news.n2 { fill: #3a1600; }\n#tlSvg text.news.n3 { fill: #fff; }\n.tl-o2.o0 { fill: #c9d4d6; }\n.tl-o2.o1 { fill: #cfe6ee; }\n.tl-o2.o2 { fill: #9fd0df; }\n.tl-o2.o3 { fill: #f6b37a; }\n.tl-o2.o4 { fill: #e0606b; }\n.tl-o2.ox { fill: #e3e3e3; }\n.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }\n.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }\n.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }\n.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }\n.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }\n.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }\n#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }\n#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }\n#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }\n.tl-gut { fill: var(--head); }\n#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }\n#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }\n#tlSvg text.lo { fill: var(--lo); font-weight: 650; }\n.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }\n.tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }\n.tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }\n.tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }\n.tl-dot.t { stroke: #7a4a16; }\n.tl-dot.hi { fill: var(--hi); stroke: var(--hi); }\n.tl-dot.lo { fill: var(--lo); stroke: var(--lo); }\n.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }\n.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }\n.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }\n.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }\n.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }\n#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }\n#tlSvg text.s2 { fill: #a54100; font-weight: 700; }\n#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }\n.tl-in { fill: #7fb9c4; }\n.tl-out { fill: #53666d; }\n#tlSvg text.net { fill: var(--ink); font-weight: 600; }\n#tlSvg text.net.neg { fill: var(--lo); }\n#tlSvg text.val { fill: var(--ink); }\n#tlSvg text.hi { fill: var(--hi); font-weight: 650; }\n.tl-abx { fill: var(--accent); }\n.tl-abx.ended { fill: #9aaeb3; }\n.tl-abx.alt { fill: #5b4a9c; }\n#tlSvg text.abx { fill: #fff; font-weight: 600; }\n.tl-cx { cursor: pointer; }\n.tl-cx path { stroke-width: 1.4; }\n.tl-cx.grown path { fill: var(--hi); stroke: var(--hi); }\n.tl-cx.pending path { fill: var(--warn-bg); stroke: var(--warn); }\n.tl-cx.ng path { fill: var(--mute-bg); stroke: var(--ink-3); }\n#tlSvg tspan.grown { fill: var(--hi); font-weight: 650; }\n#tlSvg tspan.pending { fill: var(--warn); font-weight: 600; }\n#tlSvg tspan.ng { fill: var(--ink-3); }\n#tlSvg text.since { fill: var(--accent-ink); font-weight: 600; }\n.tl-cross { stroke: var(--ink); stroke-width: 1; opacity: .55; pointer-events: none; }\n.tl-dayhi { fill: var(--accent); opacity: .12; pointer-events: none; }\n.tl-read { position: absolute; top: 6px; z-index: 5; pointer-events: none; min-width: 168px; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: #f0f6f7; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px -4px rgba(9, 32, 38, .45); }\n.tl-read[hidden] { display: none; }\n.tl-read b { font-weight: 600; }\n.tl-read .k { color: #a9c2c7; display: inline-block; width: 42px; }\n.tl-read .hot { color: #ffb3ba; font-weight: 650; }\n.tl-read hr { border: 0; border-top: 1px solid #36525a; margin: 4px 0; }\n\n/* 參考區 */\n.ref { display: grid; grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr) minmax(0, 1fr); gap: 8px; padding: 8px; min-height: 0; }\n.col { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow-y: auto; overflow-x: hidden; }\n.sec + .sec { border-top: 1px solid var(--line); }\n.sec-h { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 10px; background: var(--head); border-bottom: 1px solid var(--line); }\n.sec-h h2 { font-size: 13px; font-weight: 650; }\n.sec-h .meta { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sec-h .sp { flex: 1; }\n.note { padding: 8px 10px; color: var(--ink-3); font-size: 12.5px; }\n.note.err { color: var(--hi); }\n.ib { display: inline-grid; place-items: center; width: 24px; height: 20px; flex: none; border: 0; border-radius: 4px; background: none; color: #8498a0; padding: 0; }\n.ib:hover, .ib:focus-visible { background: var(--accent-bg); color: var(--accent-ink); }\n.ib-text { width: auto; display: inline-flex; gap: 4px; padding: 0 7px 0 4px; height: 22px; color: var(--accent-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }\n.row { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 2px 10px; min-height: 23px; border-top: 1px solid var(--line-soft); }\n.row:first-child { border-top: 0; }\n.row:hover { background: #f6f9f9; }\n.row .ib { align-self: center; }\n.row .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.row .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; }\n.row .dose { color: var(--ink-2); font-size: 12px; }\n.grp { padding: 4px 10px 1px; font-size: 12px; color: var(--ink-3); background: #fafcfc; border-top: 1px solid var(--line-soft); }\n.tag { flex: none; min-width: 34px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 12px; font-weight: 600; background: var(--mute-bg); color: var(--ink-2); white-space: nowrap; }\n.tag.new { background: var(--ok-bg); color: var(--ok); }\n.tag.stop { background: var(--hi-bg); color: var(--hi); }\n.tag.edit, .tag.pending { background: var(--warn-bg); color: var(--warn); }\n.tag.prn, .tag.send { background: var(--lo-bg); color: var(--lo); }\n.tag.rep { background: var(--accent-bg); color: var(--accent-ink); }\n.tag.day { background: var(--accent); color: #fff; min-width: 0; }\n.tag.grown { background: var(--hi-bg); color: var(--hi); }\n.dot-new { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 2px; }\n.flash-row { animation: rowflash 1.6s var(--ease); }\n@keyframes rowflash { from { background: #bfe3ea; } to { background: transparent; } }\n\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; font: inherit; color: inherit; }\nth { font-weight: 500; }\ntd, th { padding: 0 4px; height: 21px; text-align: right; white-space: nowrap; overflow: hidden; }\ntd:first-child, th:first-child { text-align: left; padding-left: 10px; text-overflow: ellipsis; }\nthead th { position: sticky; z-index: 2; background: var(--panel); color: var(--ink-2); font-size: 12px; }\nthead tr:last-child th { border-bottom: 1px solid var(--line); }\n.since { background: var(--since); }\nthead th.since { background: var(--since); color: var(--accent-ink); font-weight: 650; }\ntbody tr { border-top: 1px solid var(--line-soft); }\n.nil { color: #a9b8bc; }\n\n.io td, .io th { height: 22px; }\n.io thead th { top: 30px; }\n.io .tot td { font-weight: 650; }\n.io .part td:first-child { padding-left: 22px; color: var(--ink-2); }\n.io .part td { color: var(--ink-2); font-size: 12px; }\n.io .net td { border-top: 1px solid var(--line); font-weight: 650; }\n.io .neg { color: var(--lo); }\n.io small { color: var(--ink-3); font-size: 11px; font-weight: 400; }\n\n.lab-tools { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--line-soft); }\n.lab-tools .meta { color: var(--ink-3); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font-size: 12px; }\n.btn:hover { border-color: #9fb3b7; background: var(--head); }\n.btn[aria-pressed=\"true\"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }\n.lab thead th { top: 30px; }\n.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }\n.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }\n.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }\n.lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }\n.lab .g td:last-child { text-align: right; padding: 0 1px; }\n.lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }\n.lab .k:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }\n.lab .k:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.lab .k small { color: var(--ink-3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.lab td.v { color: var(--ink-2); padding: 0 2px; }\n.lab td.v.last { color: var(--ink); font-weight: 650; }\n.lab td:last-child, .lab th:last-child { padding: 0 1px; }\n.lab .c { display: inline-block; padding: 0 4px; border-radius: 3px; line-height: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }\n.lab .c.hi { background: var(--hi-bg); color: var(--hi); font-weight: 650; }\n.lab .c.lo { background: var(--lo-bg); color: var(--lo); font-weight: 650; }\n.lab sup { font-size: 9px; color: var(--ink-3); margin-left: 1px; }\n.lab .d { color: var(--ink-3); font-size: 12px; }\n.lab tr.hide { display: none; }\n.lab tr.open { background: #f6f9f9; }\n.lab tr.trend td { padding: 0; height: auto; background: #f6f9f9; text-align: left; }\n.lab tr.trend svg { display: block; width: 100%; height: 66px; }\n.lab tr.trend text { font-size: 11px; fill: var(--ink-2); font-family: var(--ui); }\n.lab .band { fill: #dfeaeb; }\n.lab .ln { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }\n.lab .pt { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }\n.lab .pt.hi { fill: var(--hi); stroke: var(--hi); }\n.lab .pt.lo { fill: var(--lo); stroke: var(--lo); }\n\n.cover { padding: 6px 10px 7px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 4px; }\n.cover div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }\n.cover b { font-weight: 650; }\n.cover .sub { color: var(--ink-3); font-size: 12px; }\n.days td, .days th { height: 20px; font-size: 12px; }\n.days thead th { top: 30px; }\n.days td:nth-child(2), .days th:nth-child(2) { text-align: left; text-overflow: ellipsis; }\n.days tr.g1 td { background: #fdf1f2; }\n.daybtn, .linkbtn { all: unset; cursor: pointer; color: var(--accent-ink); font: inherit; font-size: 12px; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }\n.daybtn:focus-visible, .linkbtn:focus-visible { outline: 2px solid var(--accent); }\n.days .n-g { color: var(--hi); font-weight: 650; }\n.days .n-p { color: var(--warn); font-weight: 650; }\n.sub-h { padding: 5px 10px 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); border-top: 1px solid var(--line); background: #fafcfc; display: flex; gap: 6px; align-items: baseline; }\n.sub-h span { font-weight: 400; color: var(--ink-3); }\n.org { font-weight: 650; color: var(--hi); }\n.stain { display: block; }\n.abg thead th { position: static; height: auto; vertical-align: bottom; padding: 3px 4px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }\n.abg thead th small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 400; }\n.abg td { height: 22px; }\n.abg .mic { color: var(--ink-3); font-size: 12px; display: inline-block; min-width: 34px; }\n.abg .sir { display: inline-block; width: 20px; text-align: center; border-radius: 3px; font-weight: 700; font-size: 12px; line-height: 17px; }\n.abg .S { background: var(--ok-bg); color: var(--ok); }\n.abg .I, .abg .SDD { background: var(--warn-bg); color: var(--warn); }\n.abg .R { background: var(--hi-bg); color: var(--hi); }\n.abg tr.using td { background: var(--since); }\n.abg tr.using td:first-child { font-weight: 650; color: var(--accent-ink); }\n.rep .imp { color: var(--ink); }\n.rep .full { padding: 4px 30px 8px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: #f6f9f9; border-top: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }\n.rep .full[hidden] { display: none; }\n.rep .toggle { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; font: inherit; }\n.rep .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.rep .toggle .imp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.nurse .row { align-items: flex-start; }\n.nurse .sub { width: 76px; flex: none; padding-top: 1px; }\n[hidden] { display: none !important; }\n\n.dock.narrow .ref { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); overflow-y: auto; align-content: start; }\n.dock.narrow .col { overflow: visible; }\n.dock.narrow .col3 { grid-column: 1 / -1; }\n.dock.narrow .sec-h, .dock.narrow thead th { position: static; }\n@media (prefers-reduced-motion: reduce) { .flash-row { animation: none; } }\n\n/* 區塊收合、Lab 項目編輯、護理交班 */\n.fold { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); flex: none; }\n.fold:hover { background: var(--line-soft); color: var(--ink); }\n.fold:focus-visible { outline: 2px solid var(--accent); }\n.fold .ic { width: 14px; height: 14px; transition: transform .12s; }\n.sec.folded .fold .ic { transform: rotate(-90deg); }\n.sec.folded .sec-b { display: none; }\n.sec.folded .sec-h { border-bottom: 0; }\n.lab td:first-child:has(.labck) { display: flex; align-items: center; }\n.labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }\n.lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }\n.handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }\n/* 窄版：兩欄依內容長高，整個參考區一起捲（不然矮螢幕會把欄壓扁、互相蓋住） */\n.dock.narrow .ref { grid-auto-rows: max-content; }\n.dock.narrow .col { min-height: max-content; }\n@media (prefers-reduced-motion: reduce) { .fold .ic { transition: none; } }\n/* 窄版的工具列放不下狀態訊息：訊息自己佔第二行，按鈕可以換行 */\n.dock.narrow .bar { flex-wrap: wrap; height: auto; min-height: 38px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }\n.dock.narrow .bar .status { order: 9; flex: 0 0 100%; }\n.dock.narrow .bar .status:empty { display: none; }\n.dock.narrow #barWho, .dock.narrow .bar label:not(.range-n) { display: none; }\n.dock.narrow .bar select { max-width: 128px; }\n.dock.narrow .bar { column-gap: 6px; }\n/* 自訂天數（時間軸、Lab）、選取的時間點、Lab 翻頁 */\n.range-n { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; }\n.range-n[hidden] { display: none; }\n.range-n input { width: 44px; height: 24px; padding: 0 2px 0 5px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font: inherit; font-variant-numeric: tabular-nums; }\n.lab-n { color: var(--ink-2); }\n.lab-n input { height: 22px; border-color: var(--line); background: var(--panel); color: var(--ink); }\n.range-n input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.pager { display: inline-flex; gap: 2px; }\n.pager .btn { padding: 0 7px; font-size: 14px; line-height: 20px; }\n.btn:disabled { opacity: .4; cursor: default; }\n.tl-pin { stroke: var(--accent); stroke-width: 1.5; }\n.tl-plot { cursor: crosshair; }\n.tl-leg.pinned .v { color: var(--accent-ink); }\n.tl-leg.pinned .v.hi { color: var(--hi); }\n.tl-leg.pinned .v.lo { color: var(--lo); }\n.tl-leg.pinned .v.sv1 { color: #8a6200; }\n.tl-leg.pinned .v.sv2 { color: #b34a00; }\n.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }\n.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }\n.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }\n.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }\n.tl-leg.pinned .v.nv.n3 { color: #fff; }\n.tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }\n.lab-tools { flex-wrap: wrap; row-gap: 4px; }\n.tl-leg.axis .lim { color: var(--warn); }\n\n/* 一鍵帶入：工具列上唯一的主要動作 */\n.bar-btn.primary { background: #e6f4f6; border-color: #e6f4f6; color: #0b3c46; font-weight: 650; }\n.bar-btn.primary:hover { background: #fff; border-color: #fff; }\n/* 窄版：其餘按鈕只留圖示（title 有說明），把位置讓給「帶入」與天數輸入框 */\n.dock.narrow .bar-btn .t { display: none; }\n.dock.narrow .bar-btn { padding: 0 7px; }\n.dock.narrow .bar-btn.primary { padding: 0 9px; }\n/* 窄版的狀態訊息自己一行：一鍵帶入的結果比較長，讓它最多排兩行 */\n.dock.narrow .bar .status { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }\n\n/* 隔離：床號旁邊，要一眼看得到 */\n.iso { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 7px; border-radius: 5px; background: #8a2330; color: #fff; font-size: 12px; white-space: nowrap; }\n.iso[hidden] { display: none; }\n.iso b { font-size: 12.5px; font-weight: 650; padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, .18); line-height: 19px; }\n\n/* 帶入列：游標停在 note 的 [Abx]、[Lab]、[Pathogen]… 段落時，那一段可以帶入的資料 */\n.ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; max-height: 92px; overflow-y: auto; padding: 6px 10px; background: #fff8e1; border-bottom: 1px solid #e2cf96; font-size: 12.5px; }\n.ctx[hidden] { display: none; }\n.ctx > b { color: var(--warn); font-weight: 650; margin-right: 2px; }\n.ctx button { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; height: 24px; padding: 0 8px; border: 1px solid #d8c48a; border-radius: 5px; background: #fff; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ctx button:hover { background: var(--accent-bg); border-color: var(--accent); }\n.ctx button.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }\n.ctx button.main:hover { background: var(--accent-ink); }\n.ctx button .ic { width: 13px; height: 13px; color: var(--accent); }\n.ctx button.main .ic { color: #fff; }\n.ctx .hint { color: var(--ink-3); }\n.bar-btn .cnt:not(:empty) { min-width: 16px; padding: 0 4px; border-radius: 8px; background: #ffd98a; color: var(--shell); font-size: 11px; font-weight: 700; text-align: center; }\n";
+
+// ---- src/workspace/handoff-core.js ----
+// 全病房交班單的整理規則（純函式，不碰 HIS、不碰畫面）：段落名稱對照、timeline 解析與合併、
+// 診斷與計畫段落、Lab 表格只留最近 3 列、ChatGPT 指令與回覆。資料怎麼抓在 handoff.js。
+// 段落名稱的別名是 2026-12-06 看過 11D 全部 28 位病人的 note 後整理的。
+const PNW_HANDOFF_CORE = (() => {
+  'use strict';
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const DAY = 86400000;
+
+  /* ---------- 段落名稱 → 交班單的位置 ---------- */
+  const KIND = [
+    ['event', /^(?:today'?s?\s+|interval\s+|recent\s+)?(?:events?|timeline|(?:hospital\s+|clinical\s+)?course)(?:\s*\/\s*timeline)?$/i],
+    ['abx', /^(?:abx|anti|anti-?biotics?|antibotics|antimicrobials?)$/i],
+    ['pathogen', /^(?:pathogens?|patho|cultures?|cx|microbiology|positive\s+cultures?)$/i],
+    ['lab', /^(?:lab(?:oratory)?(?:\s+(?:data|summary))?|labs)$/i],
+    ['pacs', /^(?:images?(?:\s+reports?)?|imaging|cxr|ct|mri|kub|x-?ray|brain\s+ct|chest\s+ct)$/i],
+    ['exam', /^(?:(?:cardiac\s+|neuro\s+|heart\s+)?echo|ekg|ecg|eeg|pocus|sono|other\s+examinations?|pft|ncs|emg)$/i],
+    ['nutrition', /^(?:nutrition|nutri|diet)$/i],
+    ['o2', /^(?:resp(?:iratory|iration)?|ventilat(?:ion|or)|o2(?:\s+demand)?|oxygen)$/i],
+    ['cir', /^(?:cir(?:culation)?|cv|cvs|hemodynamics?|vasopressors?|inotropes?)$/i],
+    ['tube', /^(?:tubes?|lines?|catheters?|管路)$/i],
+    ['pe', /^(?:pe|focused\s+pe|exam|pe\s*\/\s*ne|ne|physical\s+exam(?:ination)?)$/i],
+    ['vs', /^(?:v\/s|vs|vitals?|vital\s+signs?)$/i],
+    ['meds', /^(?:meds?|medications?|用藥)$/i],
+    ['io', /^(?:i\/o|io)$/i],
+    ['code', /^(?:code(?:\s*\/\s*key\s+person)?|key\s+person|caregiver|dnr)$/i],
+    ['diag', /^(?:(?:active|underlying|inactive|resolved)(?:\s+(?:problems?|diseases?|diagnos[ie]s))?|past\s+history|diagnos[ie]s)$/i],
+  ];
+  const kindOf = (h) => { const t = String(h || '').replace(/[:：]\s*$/, '').trim(); for (const [k, re] of KIND) if (re.test(t)) return k; return 'plan'; };
+
+  /** 把一段文字切成段落：[X]、==X==、<X>（字母開頭）、----[X]---- 都算標題；[11/14] 這種日期不算 */
+  const SHORT_KIND = new Set(['code', 'nutrition', 'o2', 'cir', 'tube', 'pe', 'vs', 'io', 'meds']);
+  function sections(text) {
+    const out = [];
+    let cur = { h: '', kind: 'pre', lines: [] };
+    out.push(cur);
+    for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+      const l = raw.replace(/^\s*[AP]:\s(?=\s*\[)/, '');
+      let m = l.match(/^\s*-*\s*\[([^\]\n]{1,40})\]\s*-*\s*(.*)$/);
+      if (m && /^\d{1,2}\/\d{1,2}$/.test(m[1].trim())) m = null;
+      // timeline 裡縮排的續行「       [POCUS] no PE, IVC 15mm」是行內標記，不是段落標題（使用者 2026-12-09：20-03 的事件跑進 [POCUS]）
+      if (m && /^(?:\t|\s{2,})/.test(l) && m[2] && m[2].trim()) m = null;
+      if (!m) { const e = l.match(/^\s*={2,}\s*([^=\n]{1,40}?)\s*={2,}\s*$/); if (e) m = [e[0], e[1], '']; }
+      if (!m) { const e = l.match(/^\s*<([A-Za-z][^>\n]{0,30})>\s*(.*)$/); if (e) m = [e[0], e[1], e[2]]; }
+      if (!m) { const e = l.match(/^\s*\{([^}\n]{1,30})\}\s*$/); if (e) m = [e[0], e[1], '']; }
+      // 「# Fournier's gangrene」「# AKI & PE:」：一個 # 加空白再接字（「#. 診斷」「#1 …」不算）；[Active] 底下的「# 診斷」也不算
+      if (!m && cur.kind !== 'diag') { const e = l.match(/^\s*#{1,2}\s+([A-Za-z][^\n]{0,60}?)\s*:?\s*$/); if (e) m = [e[0], e[1], '']; }
+      // [Code/Key person]、[Nutrition] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有標題；
+      // 看到「#」開頭的行就結束短欄位，後面算計畫（使用者 2026-12-09：22-01 的 Code、20-03 的 Nutrition 吃進了 A/P）
+      if (!m && SHORT_KIND.has(cur.kind) && /^\s*#/.test(l)) { cur = { h: '', kind: 'plan', lines: [raw] }; out.push(cur); continue; }
+      if (m) {
+        cur = { h: m[1].trim(), kind: kindOf(m[1]), lines: [] };
+        if (m[2] && m[2].trim()) cur.lines.push(m[2].trim());
+        out.push(cur);
+        continue;
+      }
+      cur.lines.push(raw);
+    }
+    for (const s of out) { while (s.lines.length && !s.lines[s.lines.length - 1].trim()) s.lines.pop(); while (s.lines.length && !s.lines[0].trim()) s.lines.shift(); }
+    return out.filter((s) => s.kind !== 'pre' || s.lines.length);
+  }
+
+  /* ---------- 日期 ---------- */
+  // 一行開頭的日期：2026/12/01、12/1、<12/01>、1120、092X、0603–0911。回傳 { mo, d, dx, mo2, d2, rest }
+  function headDate(line) {
+    const s = String(line || '');
+    let m = s.match(/^\s*(?:[-‧•*]\s*)?[<(\[]?(\d{4})[/-](\d{1,2})[/-](\d{1,2})[>)\]]?(?:\s*[-–~]\s*(?:\d{4}[/-])?(\d{1,2})[/-](\d{1,2}))?\s*[:：,]?\s*(.*)$/);
+    if (m) return ok(+m[2], m[3], m[4] && +m[4], m[5], m[6]);
+    m = s.match(/^\s*(?:[-‧•*]\s*)?[<(\[]?(\d{1,2})\/(\d{1,2}|[0-3]X)[>)\]]?(?:\s*[-–~]\s*(\d{1,2})\/(\d{1,2}))?(?![\d/])\s*[:：,]?\s*(.*)$/i);
+    if (m) return ok(+m[1], m[2], m[3] && +m[3], m[4], m[5]);
+    m = s.match(/^\s*(?:[-‧•*]\s*)?(0[1-9]|1[0-2])([0-3][0-9X])(?:\s*[-–~]\s*(0[1-9]|1[0-2])([0-3][0-9]))?(?![\d:])\s*[:：,]?\s*(.*)$/i);
+    if (m) return ok(+m[1], m[2], m[3] && +m[3], m[4], m[5]);
+    return null;
+    function ok(mo, dRaw, mo2, d2, rest) {
+      const dx = /X/i.test(dRaw);
+      const d = dx ? +String(dRaw)[0] * 10 + 5 : +dRaw;
+      if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+      if (!dx && +dRaw === 0) return null;
+      if (mo2 && !(mo2 >= 1 && mo2 <= 12 && +d2 >= 1 && +d2 <= 31)) return null;
+      return { mo, d, dx: dx ? String(dRaw).toUpperCase() : '', mo2: mo2 || 0, d2: d2 ? +d2 : 0, rest: String(rest || '').trim() };
+    }
+  }
+  /** 沒寫年份的月日：取不超過 now 後兩天的最近那一年 */
+  function msOf(mo, d, now) {
+    const y = new Date(now).getFullYear();
+    let t = new Date(y, mo - 1, d).getTime();
+    // course 記的是已經發生的事：比今天晚兩天以上的月日是去年（例如 12 月看到過去病史的「12/16 化療」）
+    if (t > now + 2 * DAY) t = new Date(y - 1, mo - 1, d).getTime();
+    return t;
+  }
+  const mdText = (h) => (h.dx ? `${pad2(h.mo)}/${h.dx}` : `${pad2(h.mo)}/${pad2(h.d)}`) + (h.mo2 ? `–${pad2(h.mo2)}/${pad2(h.d2)}` : '');
+
+  /* ---------- timeline ---------- */
+  const cleanCont = (l) => l.trim().replace(/^[-‧•*]\s+/, '').replace(/^>\s*/, '→ ');
+  /**
+   * 從幾行文字抓出日期開頭的事件。日期下面的縮排行、> 或 → 開頭的行，接在同一筆後面（用「; 」接）。
+   * 沒有日期、出現在第一筆之前的行不收。回傳 [{ ms, md, text }]
+   */
+  const indentOf = (l) => (String(l).match(/^[ \t]*/)[0].replace(/\t/g, '    ')).length;
+  // 續行：比日期行縮排深、或 > → - 開頭；緊接在下面（沒空行）的短行也算。
+  // 空行後頂格的句子、「Medical:」「PT:」這種小標、超過 150 字的長段落都是 timeline 後面另寫的敘述，不接
+  const isCont = (raw, cur, gap) => {
+    const t = raw.trim();
+    if (/^#/.test(t)) return false; // 「#. 診斷」：問題清單，不是這一筆的內容
+    if (indentOf(raw) >= cur.indent + 2 || /^(?:>|→|[-‧•*]\s)/.test(t)) return t.length <= 300;
+    if (gap || t.length > 150) return false;
+    return !/^[A-Za-z][\w /&.-]{0,30}[:：]$/.test(t);
+  };
+  function entries(lines, now) {
+    const out = [];
+    let cur = null, gap = false;
+    for (const raw of lines) {
+      if (!raw.trim()) { gap = true; continue; }
+      if (/^\s*[=\-~_*]{3,}\s*$/.test(raw)) continue;
+      const wasGap = gap; gap = false;
+      const h = headDate(raw);
+      // 比這一筆的日期行縮排更深的行算續行，即使它也是日期開頭（「1117 …」底下的「     11/13 broncho …」）
+      if (h && (h.rest || h.mo2) && !(cur && indentOf(raw) >= cur.indent + 3)) {
+        cur = { ms: msOf(h.mo, h.d, now), md: mdText(h), text: h.rest, indent: indentOf(raw) };
+        out.push(cur);
+        continue;
+      }
+      if (!cur) continue;
+      if (!isCont(raw, cur, wasGap)) { cur = null; continue; } // 敘述開始：到下一個日期行之前都不接
+      const c = cleanCont(raw); if (c) cur.text = cur.text ? `${cur.text}; ${c}` : c;
+    }
+    return out.map((e) => ({ ms: e.ms, md: e.md, text: e.text.replace(/\s*[=]{3,}\s*$/, '').replace(/\s+/g, ' ').replace(/^[:：,;\s]+/, '').trim() })).filter((e) => e.text);
+  }
+  /** 一份來源裡的 timeline：Event 類段落；都沒有而且 whole 為真時，看開頭沒有標題的那一段 */
+  function timelineOf(text, now, whole) {
+    const secs = sections(text);
+    const ev = secs.filter((s) => s.kind === 'event');
+    let es = ev.flatMap((s) => entries(s.lines, now));
+    if (!es.length && whole) es = entries((secs.find((s) => s.kind === 'pre') || { lines: [] }).lines, now);
+    return es;
+  }
+  /** 沒寫日期的「Today event」：整段當作 note 那天的一筆（最多兩行） */
+  function todayEvent(text, noteMs) {
+    for (const s of sections(text)) {
+      if (s.kind !== 'event' || !/today|interval|recent/i.test(s.h)) continue;
+      const ls = s.lines.map((l) => l.trim()).filter(Boolean);
+      if (!ls.length || ls.some((l) => headDate(l))) continue;
+      const d = new Date(noteMs);
+      return [{ ms: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), md: `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`, text: ls.slice(0, 2).map(cleanCont).join('; ') }];
+    }
+    return [];
+  }
+  const words = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9一-鿿]+/g, ' ').split(' ').filter((w) => w.length > 1));
+  function similar(a, b) {
+    const A = words(a), B = words(b);
+    if (!A.size || !B.size) return a.trim() === b.trim();
+    let n = 0; for (const w of A) if (B.has(w)) n++;
+    return n / Math.min(A.size, B.size) >= 0.6;
+  }
+  /** 幾份來源的事件合在一起：同一天、內容相近的只留字多的那筆；照日期排 */
+  function mergeEntries(lists) {
+    const out = [];
+    for (const list of lists) for (const e of list) {
+      const dup = out.find((x) => x.md === e.md && similar(x.text, e.text));
+      if (dup) { if (e.text.length > dup.text.length) dup.text = e.text; continue; }
+      out.push({ ...e });
+    }
+    return out.sort((a, b) => a.ms - b.ms);
+  }
+  /** 交班單的 course：只留入院前 14 天以後、最多 30 筆；略掉的寫一行說明 */
+  function courseText(es, admMs, max = 30) {
+    let list = es;
+    const notes = [];
+    if (Number.isFinite(admMs)) {
+      const old = list.filter((e) => e.ms > -Infinity && e.ms < admMs - 14 * DAY);
+      if (old.length) { list = list.filter((e) => !old.includes(e)); notes.push(`入院兩週前的 ${old.length} 筆`); }
+    }
+    if (list.length > max) { notes.push(`較早的 ${list.length - max} 筆`); list = list.slice(-max); }
+    return [notes.length ? `（略：${notes.join('、')}）` : '', ...list.map((e) => `- ${e.md} ${e.text}`)].filter(Boolean).join('\n');
+  }
+
+  /* ---------- 敘述型 course 是不是要交給 ChatGPT ---------- */
+  function isNarrative(text) {
+    const ls = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!ls.length) return false;
+    const long = ls.filter((l) => l.length > 120).length;
+    return String(text).length > 200 && long >= 1 && long >= ls.length * 0.3;
+  }
+
+  /* ---------- 診斷 ---------- */
+  /** [Active]…[Underlying] 那一段（含其他診斷類標題），到下一個不是診斷的標題為止 */
+  function diagnosisOf(text) {
+    const secs = sections(text);
+    const i = secs.findIndex((s) => /^active\b/i.test(s.h));
+    if (i < 0) {
+      // 沒有 [Active]，只有「[Diagnosis]」底下一串 #.（free note 的寫法）
+      const d = secs.find((s) => /^diagnos[ie]s$/i.test(s.h) && /^\s*#/.test(s.lines.join('\n').trim()));
+      return d ? d.lines.join('\n').trim() : '';
+    }
+    const out = [];
+    for (let k = i; k < secs.length && secs[k].kind === 'diag' && !/^diagnos[ie]s$/i.test(secs[k].h); k++) {
+      const body = secs[k].lines.join('\n').trim();
+      const h = /^active/i.test(secs[k].h) ? 'Active' : /^underlying/i.test(secs[k].h) ? 'Underlying' : secs[k].h;
+      if (body) out.push(`[${h}]\n${body}`);
+    }
+    return out.join('\n\n');
+  }
+  /** admission note 的大標題「臆斷(Tentative Diagnosis)」與「S：」「P：」換成 ==…== 段落標題，之後就能用 sections() 切 */
+  function admNorm(text) {
+    return String(text || '').split('\n').map((l) => {
+      const m = l.match(/^\s*[^\n[\]#:：]{1,20}\(\s*([A-Za-z][A-Za-z &/-]{2,40}?)\s*\)\s*$/);
+      if (m) return `==${m[1]}==`;
+      const s = l.match(/^\s*([SOAP])\s*[：:]\s*$/);
+      return s ? `==${s[1]}==` : l;
+    }).join('\n');
+  }
+  /** admission note 的病史（HPI）：去掉開頭那串 #. 過去病史，只留敘述段落 */
+  function hpiOf(adm) {
+    const t = String(adm || '');
+    const m = t.match(/(?:病史\s*\(\s*Brief History\s*\)|Present\s+illness[^\n]*)\n([\s\S]*?)(?=\n[^\n]{0,20}\((?:Past|Personal|Family|Review|Physical|Allerg|Travel|Medication|Social|Occupation)[^)]*\)|\n\s*(?:過去病史|個人史|家族史|理學檢查|Past\s+(?:medical\s+)?history\s*[:：]?\s*\n)|$)/i);
+    if (!m) return '';
+    const out = [];
+    let skip = false;
+    for (const l of m[1].split('\n')) {
+      if (/^\s*#/.test(l)) { skip = true; continue; }
+      if (skip && (/^\s+\S/.test(l) || /^\s*-\s/.test(l))) continue;
+      if (!l.trim()) { skip = false; out.push(''); continue; }
+      skip = false;
+      if (/^\s*(?:\[?present illness\]?|history of present illness)\s*:?\s*$/i.test(l)) continue;
+      out.push(l.trim());
+    }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /* ---------- 計畫與其他段落 ---------- */
+  // note 裡只有「======」「-----」的分隔線不帶進交班單
+  const secText = (s) => { const b = s.lines.filter((l) => !/^\s*[=\-_~*]{3,}\s*$/.test(l)).join('\n').trim(); return (s.h ? `[${s.h}]\n${b}` : b).trim(); };
+  /** note 裡各段落依交班單位置分好：{ plan:[], pe:[], o2:[], ... }（各是 [X] 段落文字） */
+  function bucket(text) {
+    const b = {};
+    for (const s of sections(text)) {
+      if (s.kind === 'pre' || !s.lines.join('').trim()) continue;
+      (b[s.kind] = b[s.kind] || []).push(secText(s));
+    }
+    return b;
+  }
+
+  /* ---------- 等寬字型下的顯示寬度：中日韓字（「危」「住」）佔兩格 ---------- */
+  const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/;
+  const dw = (s) => { let n = 0; for (const ch of String(s)) n += WIDE.test(ch) ? 2 : 1; return n; };
+  const pad = (s, w) => String(s) + ' '.repeat(Math.max(0, w - dw(s)));
+
+  /* ---------- Lab：交班用的精簡表格 ---------- */
+  // 每組一張表：表頭第一欄寫組名（不另起「#. 組名」與 Date 行），組與組之間不空行。
+  // opt.keep：每張表最多幾列；opt.keepRow(md)：這一列的日期要不要留（例如最後一次抽血前 7 天內）；
+  // opt.keepPending(md)：整天 pending 的那行要不要留；opt.drop：不要的組（預設 DC）；opt.cell：單格最多幾個字
+  const LAB_SHORT = { hemogram: 'CBC', 'renal & e-': 'Renal', coagulation: 'Coag', 'tumor marker': 'Tumor', 'pleural effusion': 'Pleural', pancreas: 'Panc', others: 'Other', thyroid: 'Thyroid' };
+  const labShort = (t) => LAB_SHORT[t.toLowerCase()] || (t.length > 8 ? t.split(/[\s&,(]/)[0].slice(0, 8) : t);
+  // opt.level(欄名, 列的日期標籤, 原始值) → 'hi'｜'lo'｜null：有給時，高的值後面加「↑」、低的加「↓」
+  // （使用者 2026-12-09 要高低上色；Google Sheet 貼上做不到一格裡部分上色，改用標記，Sheet 端的 Apps Script 依標記上色）
+  function trimLab(labText, opt = {}) {
+    const { keep = 3, keepRow = () => true, keepPending = () => true, drop = /^DC$/i, cell = 14, level = null } = opt;
+    const out = [];
+    const groups = [];
+    let g = null;
+    for (const line of String(labText || '').replace(/\r/g, '').split('\n')) {
+      const m = line.match(/^#\.\s*(.+?):?\s*$/);
+      if (m) { g = { name: m[1].trim(), blocks: [], extra: [] }; groups.push(g); continue; }
+      if (!g || !line.trim()) continue;
+      if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
+      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列。
+      // 「12/04  pending  pending  -  2.40」是第一格剛好 pending 的表格列，要留在表裡
+      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
+      if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
+    }
+    for (const gr of groups) {
+      if (drop && drop.test(gr.name)) continue;
+      const label = labShort(gr.name);
+      // 組名放在第一張還有資料的表（寬的組會拆成兩張表，例如 A gas、Urine）
+      const tables = [];
+      for (const b of gr.blocks) {
+        const t = rebuild(b.head, b.rows.filter((r) => keepRow(r.trim().split(/\s/)[0])).slice(-keep), tables.length ? '' : label, cell, level);
+        if (t) tables.push(t);
+      }
+      if (!tables.length && !gr.extra.length) continue;
+      out.push(...tables, ...gr.extra.map((x) => (tables.length ? x : `${label} ${x}`)));
+    }
+    return out.join('\n');
+  }
+  // 檢驗整理的表格用 2 格欄距、靠左對齊：「所有列在該位置都是空白」的地方就是欄界（表頭第一欄是空白）
+  function cutter(lines) {
+    const w = Math.max(...lines.map((l) => l.length));
+    const blank = [];
+    for (let i = 0; i < w; i++) blank[i] = lines.every((l) => (l[i] || ' ') === ' ');
+    const cuts = [0];
+    // 欄距至少 2 格；「11/30 21:37」這種日期加時間的標籤中間只有 1 格，不切開
+    for (let i = 2; i < w; i++) if (!blank[i] && blank[i - 1] && blank[i - 2]) cuts.push(i);
+    return (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
+  }
+  // 抗藥性基因篩檢（CRE 的 IMP／NDM／VIM／KPC／OXA-48、CTX-M、vanA 等）不放 Lab，搬到 [Pathogen]。
+  // 回傳拿掉那幾欄後的檢驗整理文字（格式不變，給 trimLab 用），和每次的結果 { md, label, res }
+  const RESIST = /^(?:IMP|NDM|VIM|KPC|OXA-?48(?:-like)?|CTX-M|mecA|vanA|vanB)$/i;
+  const NIL = (c) => !c || c === '-';
+  function pullLab(labText, re = RESIST) {
+    const src = String(labText || '').replace(/\r/g, '').split('\n');
+    const out = [], hits = [];
+    for (let i = 0; i < src.length;) {
+      const line = src[i];
+      if (!/^\s+\S/.test(line)) { out.push(line); i++; continue; }
+      // 一張表：空白開頭的表頭，加上後面以日期開頭的列
+      let j = i + 1;
+      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
+      const rows = src.slice(i + 1, j);
+      const cut = cutter([line, ...rows]);
+      const H = cut(line), R = rows.map(cut);
+      const pick = H.map((h, k) => k > 0 && re.test(h));
+      if (!pick.some(Boolean)) { out.push(line, ...rows); i = j; continue; }
+      for (const r of R) {
+        const got = H.map((h, k) => (pick[k] && !NIL(r[k]) ? [h, r[k]] : null)).filter(Boolean);
+        if (!got.length) continue;
+        const vals = [...new Set(got.map((g) => g[1]))];
+        hits.push(vals.length === 1
+          ? { md: r[0].split(/\s/)[0], label: got.map((g) => g[0]).join('/'), res: vals[0] }
+          : { md: r[0].split(/\s/)[0], label: 'Resistance gene', res: got.map((g) => g.join(' ')).join(', ') });
+      }
+      const keepK = H.map((_, k) => k).filter((k) => !pick[k]);
+      const rest = R.filter((r) => keepK.slice(1).some((k) => !NIL(r[k])));
+      if (keepK.length > 1 && rest.length) {
+        const cw = keepK.map((k) => Math.max(dw(H[k]), ...rest.map((r) => dw(r[k] || '-'))));
+        const fmt = (cells) => keepK.map((k, n) => pad(cells[k] || (n ? '-' : ''), cw[n])).join('  ').replace(/\s+$/, '');
+        out.push(fmt(H), ...rest.map(fmt)); // 表頭第一欄是空白，開頭照樣是空格
+      }
+      i = j;
+    }
+    return { lab: out.join('\n'), hits };
+  }
+  function rebuild(head, rows, label = 'Date', cell = 0, level = null) {
+    if (!rows.length) return '';
+    const cut = cutter([head, ...rows]);
+    const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
+    const H = cut(head);
+    const mark = (r, k) => { const lv = level && !NIL(r[k]) ? level(H[k], r[0], r[k]) : null; return lv === 'hi' ? '↑' : lv === 'lo' ? '↓' : ''; };
+    const R = rows.map(cut).map((r) => r.map((c, k) => (k ? short(c) + mark(r, k) : c)));
+    const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
+    const cols = H.map((_, k) => k).filter((k) => keepCol[k]);
+    if (cols.length < 2) return '';
+    const H2 = H.map((h, k) => (k === 0 ? label : h));
+    const cw = cols.map((k) => Math.max(dw(H2[k]), ...R.map((r) => dw(r[k] || '-'))));
+    const line = (cells) => cols.map((k, j) => pad(cells[k] || (j ? '-' : ''), cw[j])).join(' ').replace(/\s+$/, '');
+    return [line(H2), ...R.map(line)].join('\n');
+  }
+
+  /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
+  // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
+  const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
+  const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
+  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+  /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
+  const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
+  // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
+  const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
+  function pathoPositive(label, res) {
+    const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
+    const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+    if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
+    // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
+    if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
+    return true;
+  }
+
+  /* ---------- 常見醫學名詞縮寫（使用者 2026-12-09：交班單看得眼花，能縮寫的縮寫） ---------- */
+  // 只換整個詞組（前後不是字母），長的詞組先換；「Type 2 diabetes mellitus (T2DM)」換完會變「T2DM」
+  const ABBR = [
+    ['T2DM', 'type 2 diabetes mellitus|type II diabetes mellitus|diabetes mellitus,? type 2|diabetes mellitus,? type II|type 2 DM|type II DM|DM,? type 2|DM,? type II'],
+    ['T1DM', 'type 1 diabetes mellitus|type I diabetes mellitus|diabetes mellitus,? type 1|type 1 DM'],
+    ['DM', 'diabetes mellitus'], ['DKA', 'diabetic ketoacidosis'], ['HHS', 'hyperosmolar hyperglycemic state'],
+    ['HCVD', 'hypertensive cardiovascular disease'], ['HHD', 'hypertensive heart disease'], ['PH', 'pulmonary hypertension'], ['HTN', 'hypertension'],
+    ['HLD', 'hyperlipidemia'], ['DLP', 'dyslipidemia'],
+    ['CAD', 'coronary artery disease'], ['ACS', 'acute coronary syndrome'],
+    ['NSTEMI', 'non-ST[- ]?(?:segment )?elevation myocardial infarction'], ['STEMI', 'ST[- ]?(?:segment )?elevation myocardial infarction'],
+    ['AMI', 'acute myocardial infarction'], ['MI', 'myocardial infarction'],
+    ['PCI', 'percutaneous coronary intervention'], ['CABG', 'coronary artery bypass graft(?:ing)?'],
+    ['HFrEF', 'heart failure with reduced ejection fraction'], ['HFmrEF', 'heart failure with mildly reduced ejection fraction'], ['HFpEF', 'heart failure with preserved ejection fraction'],
+    ['CHF', 'congestive heart failure'], ['ADHF', 'acute decompensated heart failure'], ['HF', 'heart failure'],
+    ['LVEF', 'left ventricular ejection fraction'], ['EF', 'ejection fraction'],
+    ['AF', 'atrial fibrillation'], ['AFL', 'atrial flutter'], ['RVR', 'rapid ventricular response'], ['PSVT', 'paroxysmal supraventricular tachycardia'],
+    ['VT', 'ventricular tachycardia'], ['VF', 'ventricular fibrillation'], ['SSS', 'sick sinus syndrome'], ['CAVB', 'complete (?:atrioventricular|AV) block'],
+    ['PPM', 'permanent pacemaker'], ['ICD', 'implantable cardioverter[- ]defibrillator'],
+    ['AS', 'aortic (?:valve )?stenosis'], ['AR', 'aortic (?:valve )?regurgitation'], ['MR', 'mitral (?:valve )?regurgitation'], ['TR', 'tricuspid (?:valve )?regurgitation'],
+    ['PAOD', 'peripheral arterial occlusive disease'], ['PAD', 'peripheral arter(?:y|ial) disease'], ['AAA', 'abdominal aortic aneurysm'],
+    ['DVT', 'deep vein thrombosis|deep venous thrombosis'], ['PE', 'pulmonary embolism'], ['VTE', 'venous thromboembolism'],
+    ['CPR', 'cardiopulmonary resuscitation'], ['ROSC', 'return of spontaneous circulation'], ['IHCA', 'in-hospital cardiac arrest'], ['OHCA', 'out-of-hospital cardiac arrest'],
+    ['AECOPD', 'acute exacerbation of chronic obstructive pulmonary disease|acute exacerbation of COPD'], ['COPD', 'chronic obstructive pulmonary disease'],
+    ['ARDS', 'acute respiratory distress syndrome'], ['OSA', 'obstructive sleep apnea'], ['ILD', 'interstitial lung disease'], ['IPF', 'idiopathic pulmonary fibrosis'],
+    ['HAP', 'hospital[- ]acquired pneumonia'], ['CAP', 'community[- ]acquired pneumonia'], ['VAP', 'ventilator[- ]associated pneumonia'], ['HCAP', 'health ?care[- ]associated pneumonia'],
+    ['PJP', 'pneumocystis(?: jirovecii)? pneumonia'], ['URI', 'upper respiratory (?:tract )?infection'],
+    ['PNA', 'pneumonia'], // 使用者 2026-12-09；HAP、CAP 這些較長的先換
+    ['T1RF', 'type (?:1|I) respiratory failure|type (?:1|I) RF'], ['T2RF', 'type (?:2|II) respiratory failure|type (?:2|II) RF'],
+    ['T3RF', 'type (?:3|III) respiratory failure|type (?:3|III) RF'], ['T4RF', 'type (?:4|IV) respiratory failure|type (?:4|IV) RF'],
+    ['ETT', 'endotracheal tube'], ['HFNC', 'high[- ]flow nasal cannula'], ['NIPPV', 'non-?invasive positive pressure ventilation'],
+    ['CKD', 'chronic kidney disease'], ['ESRD', 'end[- ]stage renal disease'], ['ESKD', 'end[- ]stage kidney disease'], ['AKI', 'acute kidney injury'],
+    ['CRRT', 'continuous renal replacement therapy'], ['CVVH', 'continuous veno-?venous hemofiltration'], ['HD', 'hemodialysis'],
+    ['CAUTI', 'catheter[- ]associated urinary tract infection'], ['UTI', 'urinary tract infection'], ['APN', 'acute pyelonephritis'],
+    ['BPH', 'benign prostatic (?:hyperplasia|hypertrophy)'],
+    ['UGIB', 'upper gastrointestinal (?:bleeding|hemorrhage)|upper GI (?:bleeding|hemorrhage)'], ['LGIB', 'lower gastrointestinal (?:bleeding|hemorrhage)|lower GI (?:bleeding|hemorrhage)'],
+    ['GIB', 'gastrointestinal (?:bleeding|hemorrhage)|GI (?:bleeding|hemorrhage)'], ['GI', 'gastrointestinal'],
+    ['PUD', 'peptic ulcer disease'], ['GERD', 'gastro-?esophageal reflux disease'], ['IBD', 'inflammatory bowel disease'], ['SBO', 'small bowel obstruction'],
+    ['HCC', 'hepatocellular carcinoma'], ['LC', 'liver cirrhosis'], ['HE', 'hepatic encephalopathy'], ['SBP', 'spontaneous bacterial peritonitis'],
+    ['CHB', 'chronic hepatitis B'], ['CHC', 'chronic hepatitis C'], ['HBV', 'hepatitis B virus'], ['HCV', 'hepatitis C virus'],
+    ['EGD', 'esophagogastroduodenoscopy'], ['ERCP', 'endoscopic retrograde cholangiopancreatography'], ['EUS', 'endoscopic ultrasound'],
+    ['PTGBD', 'percutaneous transhepatic gall ?bladder drainage'], ['PTBD', 'percutaneous transhepatic biliary drainage'], ['PTCD', 'percutaneous transhepatic cholangi(?:al|o) drainage'],
+    ['TACE', 'trans-?arterial chemoembolization'], ['RFA', 'radiofrequency ablation'], ['PEG', 'percutaneous endoscopic gastrostomy'], ['NGT', 'nasogastric tube'],
+    ['IAI', 'intra-?abdominal infection'], ['CDI', 'clostridi(?:oides|um) difficile infection'],
+    ['CVA', 'cerebrovascular accident'], ['TIA', 'transient ischemic attack'], ['ICH', 'intracerebral hemorrhage|intracranial hemorrhage'],
+    ['SAH', 'subarachnoid hemorrhage'], ['SDH', 'subdural (?:hemorrhage|hematoma)'], ['EDH', 'epidural hematoma'], ['TBI', 'traumatic brain injury'],
+    ['IICP', 'increased intracranial pressure'], ['GCS', 'glasgow coma scale'], ['PD', "parkinson'?s disease|parkinson disease"],
+    ['MRSA', 'methicillin[- ]resistant staphylococcus aureus'], ['MSSA', 'methicillin[- ](?:sensitive|susceptible) staphylococcus aureus'],
+    ['VRE', 'vancomycin[- ]resistant enterococc(?:us|i)'], ['CRAB', 'carbapenem[- ]resistant acinetobacter baumannii'], ['CRKP', 'carbapenem[- ]resistant klebsiella pneumoniae'],
+    ['CRPA', 'carbapenem[- ]resistant pseudomonas aeruginosa'], ['CRE', 'carbapenem[- ]resistant enterobacter(?:iaceae|ales)'], ['ESBL', 'extended[- ]spectrum beta[- ]lactamase'],
+    ['CRBSI', 'catheter[- ]related blood ?stream infection'], ['CLABSI', 'central line[- ]associated blood ?stream infection'], ['BSI', 'blood ?stream infection'],
+    ['SSTI', 'skin and soft tissue infection'], ['IE', 'infective endocarditis'], ['FUO', 'fever of unknown origin'],
+    ['CMV', 'cytomegalovirus'], ['EBV', 'epstein[- ]barr virus'], ['HIV', 'human immunodeficiency virus'], ['HSV', 'herpes simplex virus'], ['VZV', 'varicella[- ]zoster virus'],
+    ['NTM', 'non-?tuberculous mycobacteri(?:a|um)'], ['TB', 'tuberculosis'], ['DIC', 'disseminated intravascular coagulation'], ['SIRS', 'systemic inflammatory response syndrome'],
+    ['AML', 'acute myeloid leukemia'], ['ALL', 'acute lymphoblastic leukemia'], ['CML', 'chronic myeloid leukemia'], ['CLL', 'chronic lymphocytic leukemia'],
+    ['MDS', 'myelodysplastic syndromes?'], ['MM', 'multiple myeloma'], ['DLBCL', 'diffuse large B[- ]cell lymphoma'], ['NHL', 'non-?hodgkin lymphoma'],
+    ['NSCLC', 'non-small[- ]cell lung (?:cancer|carcinoma)'], ['SCLC', 'small[- ]cell lung (?:cancer|carcinoma)'], ['SCC', 'squamous cell carcinoma'],
+    ['IDA', 'iron deficiency anemia'], ['ITP', 'immune thrombocytopenia|idiopathic thrombocytopenic purpura'], ['TTP', 'thrombotic thrombocytopenic purpura'],
+    ['HLH', 'hemophagocytic lymphohistiocytosis'], ['GVHD', 'graft[- ]versus[- ]host disease'], ['HSCT', 'hematopoietic stem cell transplantation'],
+    ['CCRT', 'concurrent chemoradiotherapy|concurrent chemoradiation(?: therapy)?'], ['RT', 'radiotherapy|radiation therapy'],
+    ['SLE', 'systemic lupus erythematosus'], ['RA', 'rheumatoid arthritis'], ['SIADH', 'syndrome of inappropriate antidiuretic hormone(?: secretion)?'],
+    ['DNR', 'do not resuscitate|do-not-resuscitate'], ['ICU', 'intensive care unit'], ['ED', 'emergency department'],
+    ['CT', 'computed tomography'], ['MRI', 'magnetic resonance imaging'], ['CXR', 'chest x-?ray|chest radiograph(?:y)?'],
+    ['SOB', 'shortness of breath'], ['DOE', 'dyspnea on exertion'], ['N/V', 'nausea (?:and|&) vomiting'], ['ADL', 'activities of daily living'],
+    ['RUL', 'right upper lobe'], ['RML', 'right middle lobe'], ['RLL', 'right lower lobe'], ['LUL', 'left upper lobe'], ['LLL', 'left lower lobe'],
+    ['s/p', 'status post'],
+    /* 使用者 2026-12-09 第二批，加上同類的 */
+    // 血管：「middle cerebral artery」「middle cerebral a.」→ MCA
+    ...[['MCA', 'middle cerebral'], ['ACA', 'anterior cerebral'], ['PCA', 'posterior cerebral'], ['ICA', 'internal carotid'], ['ECA', 'external carotid'], ['CCA', 'common carotid'],
+      ['VA', 'vertebral'], ['BA', 'basilar'], ['PICA', 'posterior inferior cerebellar'], ['AICA', 'anterior inferior cerebellar'], ['SCA', 'superior cerebellar'],
+      ['AComA', 'anterior communicating'], ['PComA', 'posterior communicating'], ['RCA', 'right coronary'], ['LMCA', 'left main coronary'],
+      ['SMA', 'superior mesenteric'], ['IMA', 'inferior mesenteric'], ['SFA', 'superficial femoral'], ['CFA', 'common femoral']]
+      .map(([ab, w]) => [ab, `${w} (?:artery|arteries|a\\.)`]),
+    ['LAD', 'left anterior descending(?: (?:artery|a\\.))?'], ['LCX', 'left circumflex(?: (?:artery|a\\.))?'], ['PDA', 'posterior descending (?:artery|a\\.)'],
+    ['IJV', 'internal jugular vein'], ['SVC', 'superior vena cava'], ['IVC', 'inferior vena cava'], ['PVT', 'portal vein thrombosis'],
+    // 菌名：全名與檢驗帳本的「K. pneumoniae」寫法都換；有抗藥性的長詞組先換（CRKP）
+    ['CRKP', 'carbapenem[- ]resistant (?:klebsiella pneumoniae|K\\. ?pneumoniae|Kp)'], ['CRPA', 'carbapenem[- ]resistant (?:pseudomonas aeruginosa|P\\. ?aeruginosa|PsA)'],
+    ['CRAB', 'carbapenem[- ]resistant (?:acinetobacter baumannii|A\\. ?baumannii)(?: complex)?'], ['CR', 'carbapenem[- ]resistant'],
+    ['ECC', 'enterobacter cloacae complex|E\\. ?cloacae complex'], ['BCC', 'burkholderia cepacia complex|B\\. ?cepacia complex'],
+    ['MAC', 'mycobacterium avium(?:[- ]intracellulare)? complex|M\\. ?avium complex'], ['MTBC', 'mycobacterium tuberculosis complex|M\\. ?tuberculosis complex'],
+    ['Kp', 'klebsiella pneumoniae|K\\. ?pneumoniae'], ['PsA', 'pseudomonas aeruginosa|P\\. ?aeruginosa'], ['AB', 'acinetobacter baumannii(?: complex)?|A\\. ?baumannii(?: complex)?'],
+    ['CoNS', 'coagulase[- ]negative staphylococc(?:i|us)'], ['WT', 'wild[- ]type'],
+    ['B/C', 'blood cultures?'], ['U/C', 'urine cultures?'], ['Sp/C', 'sputum cultures?'], ['CSF/C', 'CSF cultures?|cerebrospinal fluid cultures?'],
+    // 給藥
+    ['pIF', 'prolonged infusion'], ['cIF', 'continuous infusion'], ['ChTx', 'chemotherapy'],
+    ['DAPT', 'dual antiplatelet therapy'], ['SAPT', 'single antiplatelet therapy'], ['DOAC', 'direct oral anticoagulants?'],
+    ['NOAC', 'novel oral anticoagulants?|non-vitamin K (?:antagonist )?oral anticoagulants?'], ['LMWH', 'low[- ]molecular[- ]weight heparin'], ['UFH', 'unfractionated heparin'],
+    // 心臟
+    ['HFrEF', 'heart failure with reduced EF'], ['HFmrEF', 'heart failure with mildly reduced EF'], ['HFpEF', 'heart failure with preserved EF'],
+    ['HFimEF', 'heart failure with improved (?:ejection fraction|EF)'], ['PAF', 'paroxysmal atrial fibrillation'], ['MS', 'mitral (?:valve )?stenosis'],
+    ['LVH', 'left ventricular hypertrophy'], ['PAH', 'pulmonary arterial hypertension'], ['TAVI', 'transcatheter aortic valve (?:implantation|replacement)'],
+    ['ASD', 'atrial septal defect'], ['VSD', 'ventricular septal defect'], ['PFO', 'patent foramen ovale'],
+    ['DES', 'drug[- ]eluting stents?'], ['BMS', 'bare[- ]metal stents?'], ['DCB', 'drug[- ]coated balloons?'], ['POBA', 'plain old balloon angioplasty'],
+    ['CPCR', 'cardiopulmonary cerebral resuscitation'],
+    ['VA-ECMO', 'veno-?arterial (?:extracorporeal membrane oxygenation|ECMO)|VA ECMO'], ['VV-ECMO', 'veno-?venous (?:extracorporeal membrane oxygenation|ECMO)|VV ECMO'],
+    ['ECMO', 'extracorporeal membrane oxygenation'], ['HoTN', 'hypotension'],
+    // 神經
+    ['EVT', 'endovascular thrombectomy'], ['IVT', 'intravenous thrombolysis'], ['AIS', 'acute ischemic stroke'], ['LVO', 'large vessel occlusion'],
+    ['NIHSS', 'national institutes? of health stroke scale'], ['mRS', 'modified rankin scale'], ['H&Y', 'hoehn (?:and|&) yahr'],
+    ['SE', 'status epilepticus'], ['MG', 'myasthenia gravis'], ['ALS', 'amyotrophic lateral sclerosis'], ['NPH', 'normal pressure hydrocephalus'],
+    ['PRES', 'posterior reversible encephalopathy syndrome'], ['HIVD', 'herniated intervertebral discs?|herniation of intervertebral discs?'],
+    ['LSS', 'lumbar spinal stenosis'], ['SCI', 'spinal cord injury'], ['OA', 'osteoarthritis'], ['fx', 'fractures?'],
+    // 消化、腫瘤、其他
+    ['AGE', 'acute gastroenteritis'], ['GU', 'gastric ulcers?'], ['DU', 'duodenal ulcers?'], ['CBD', 'common bile duct'],
+    ['CRC', 'colorectal (?:cancer|carcinoma)'], ['NPC', 'nasopharyngeal carcinoma'], ['HNC', 'head and neck cancer'], ['FN', 'febrile neutropenia'],
+    ['ECOG', 'eastern cooperative oncology group'], ['CVC', 'central venous catheters?'], ['PICC', 'peripherally inserted central (?:venous )?catheters?'],
+    ['BAL', 'bronchoalveolar lavage'], ['MV', 'mechanical ventilation'], ['NF', 'necrotizing fasciitis'], ['f/u', 'follow[- ]up'],
+  ];
+  // 詞組裡的空白、連字號都可以是任何空白或連字號；每個別名各自一條規則，最長的先換
+  // 字元集 [...] 裡的不動；「-?」「 ?」是可有可無
+  const loose = (a) => {
+    let out = '', inSet = false;
+    for (let i = 0; i < a.length; i++) {
+      const c = a[i];
+      if (c === '[' ) inSet = true; else if (c === ']') inSet = false;
+      if (!inSet && (c === ' ' || c === '-')) { if (a[i + 1] === '?') { out += '[\\s-]*'; i++; } else out += '[\\s-]+'; continue; }
+      out += c;
+    }
+    return out;
+  };
+  // 只切最外層的「|」（括號裡的是同一個別名的變化）
+  const topAlts = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (c === '(') depth++; else if (c === ')') depth--; if (c === '|' && !depth) out.push(''); else out[out.length - 1] += c; } return out; };
+  const ABBR_RE = ABBR.flatMap(([ab, alts]) => topAlts(alts).map((a) => ({ ab, len: a.length, re: new RegExp(`(?<![A-Za-z])(?:${loose(a)})(?![A-Za-z])`, 'gi') })))
+    .sort((a, b) => b.len - a.len);
+  function abbreviate(text) {
+    let t = String(text || '');
+    for (const { ab, re } of ABBR_RE) t = t.replace(re, ab);
+    // 「T2DM (T2DM)」「(HAP) HAP」這種原本就附縮寫的，只留一個
+    return t.replace(/\b([A-Za-z][\w/]{1,6})\s*\(\s*\1\s*\)/g, '$1');
+  }
+
+  /* ---------- 影像的短名稱（使用者 2026-12-09）：X 光寫 CXR、KUB，CT 這類寫 CT-Abdomen、CT-Brain ---------- */
+  const REGION = [
+    ['Brain', /brain|\bhead\b|skull|cranial|\bIAC\b/i], ['C-spine', /C-?spine|cervical\s+spine/i], ['T-spine', /T-?spine|thoracic\s+spine/i],
+    ['L-spine', /L-?spine|LS-?spine|lumbar/i], ['Spine', /\bspine\b|spinal/i], ['Neck', /\bneck\b|larynx|pharynx/i], ['Sinus', /sinus|\bPNS\b/i],
+    ['Orbit', /orbit/i], ['Face', /facial|\bface\b|mandible|nasal\s+bone|maxill/i], ['Coronary', /coronary/i], ['Aorta', /aorta|aortic/i],
+    ['Chest', /chest|thorax|thoracic|\blung|\bCXR\b/i], ['Abdomen', /abdomen|abdominal|\babd\b|\bKUB\b/i],
+    ['Liver', /liver|hepat/i], ['Pancreas', /pancrea/i], ['Kidney', /kidney|renal/i], ['Pelvis', /pelvis|pelvic/i],
+    ['Hip', /\bhip/i], ['Knee', /knee/i], ['Shoulder', /shoulder/i], ['Elbow', /elbow/i], ['Wrist', /wrist/i], ['Hand', /\bhand|finger/i],
+    ['Ankle', /ankle/i], ['Foot', /\bfoot|\bfeet|\btoe/i], ['Femur', /femur|thigh/i], ['Leg', /tibia|fibula|\bleg\b/i], ['Arm', /humerus|forearm|\barm\b/i],
+    ['Thyroid', /thyroid/i], ['Breast', /breast/i], ['Scrotum', /scrot|testi/i], ['Carotid', /carotid/i], ['Heart', /heart|cardiac/i], ['Extremity', /extremit|limb/i],
+  ];
+  const LIMB = new Set(['Hip', 'Knee', 'Shoulder', 'Elbow', 'Wrist', 'Hand', 'Ankle', 'Foot', 'Femur', 'Leg', 'Arm', 'Extremity']);
+  /** 報告標題 → { name, xray, kind }。xray 為真的是一般 X 光（交班單每種只留最近 3 次）；
+   *  kind 是交班單的分類段落：CXR、KUB、X-ray、CT、MRI、Sono、Echo、Image（使用者 2026-12-09：影像要分類） */
+  const IMG_KIND = { CT: 'CT', CTA: 'CT', MRI: 'MRI', MRA: 'MRI', Sono: 'Sono', Echo: 'Echo', TEE: 'Echo' };
+  function imgName(title) {
+    const r = imgName0(title);
+    return { ...r, kind: r.xray ? (r.name === 'CXR' || r.name === 'KUB' ? r.name : 'X-ray') : IMG_KIND[r.mod] || 'Image', mod: undefined };
+  }
+  function imgName0(title) {
+    const t = String(title || '').replace(/\s+/g, ' ').trim();
+    const mod = /\bPET\b/i.test(t) ? 'PET'
+      : /\bCTA\b|\bCT\s*angio/i.test(t) ? 'CTA'
+        : /\bCT\b|computed\s+tomograph/i.test(t) ? 'CT'
+          : /\bMRA\b/i.test(t) ? 'MRA'
+            : /\bMRI?\b|magnetic\s+resonance/i.test(t) ? 'MRI'
+              : /\bTEE\b|trans-?esophageal\s+echo/i.test(t) ? 'TEE'
+                : /echocardiog|\becho\b/i.test(t) ? 'Echo'
+                  : /sono|ultraso|doppler|\bUS\b/i.test(t) ? 'Sono'
+                    : /scan|scintig|SPECT|nuclear|angiog|emboli[sz]ation|fluoro|esophagogram|barium|\bUGI\b|cholangiog|venogra|series|study|guided|drainage|biopsy|\bDSA\b|mammogra|densitometry|\bBMD\b/i.test(t) ? ''
+                      : 'XR';
+    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false, mod };
+    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false, mod };
+    let regs = REGION.filter(([, re]) => re.test(t)).map(([r]) => r);
+    if (regs.includes('Abdomen')) regs = regs.filter((r) => !['Liver', 'Pancreas', 'Kidney', 'Pelvis'].includes(r)); // CT abdomen 本來就含骨盆
+    if (regs.some((r) => /^[CTL]-spine$/.test(r))) regs = regs.filter((r) => r !== 'Spine');
+    if (regs.includes('Chest') && !/chest|thorax|\blung|\bCXR\b/i.test(t)) regs = regs.filter((r) => r !== 'Chest'); // 只有「thoracic spine」
+    regs = regs.slice(0, 2);
+    const side = /\b(?:bil(?:ateral)?|both)\b/i.test(t) ? 'Bil ' : /\b(?:rt|right|R't)\b/i.test(t) ? 'Rt ' : /\b(?:lt|left|L't)\b/i.test(t) ? 'Lt ' : '';
+    const reg = regs.map((r) => (LIMB.has(r) ? side + r : r)).join('/');
+    if (mod === 'XR') {
+      if (!reg) return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: true };
+      if (reg === 'Chest') return { name: 'CXR', xray: true };
+      if (reg === 'Abdomen') return { name: 'KUB', xray: true };
+      if (/^[CTL]-spine$|^Spine$/.test(reg)) return { name: reg, xray: true };
+      return { name: 'XR-' + reg, xray: true };
+    }
+    return { name: reg ? `${mod}-${reg}` : mod, xray: false, mod };
+  }
+
+  /* ---------- 對齊的小表格（Abx、Meds） ---------- */
+  function align(rows) {
+    const n = Math.max(0, ...rows.map((r) => r.length));
+    const w = [];
+    for (let k = 0; k < n - 1; k++) w[k] = Math.max(...rows.map((r) => dw(r[k] || '')));
+    return rows.map((r) => r.map((c, k) => (k < r.length - 1 ? pad(c || '', w[k]) : String(c || ''))).join(' ').replace(/\s+$/, '')).join('\n');
+  }
+
+  /* ---------- ChatGPT ---------- */
+  function hash(s) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h.toString(36) + s.length.toString(36);
+  }
+  /** 去識別：病歷號、身分證字號、病人姓名 */
+  function deidentify(text, names) {
+    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>');
+    for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
+    return t;
+  }
+  const PROMPT_HEAD = `把下面每位病人的住院經過改寫成交班單用的 timeline。規則：
+1. 每位病人先照抄「### 代號」那一行，下面一個事件一行，格式「- MM/DD 事件」，由舊到新排。
+2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
+3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
+4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
+5. 只輸出 timeline，不要前言、結語或其他說明。`;
+  function prompt(items) {
+    return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
+  }
+  /** ChatGPT 的回覆：依「### 代號」切開，回傳 { 代號: timeline 文字 } */
+  function parseReply(text) {
+    const out = {};
+    let key = null;
+    for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+      const m = raw.match(/^\s*#{2,4}\s*(P\d{2,3})\b/);
+      if (m) { key = m[1]; out[key] = []; continue; }
+      if (key && raw.trim()) out[key].push(raw.trim().replace(/^[*•]\s+/, '- '));
+    }
+    for (const k of Object.keys(out)) out[k] = out[k].filter((l) => /^-\s/.test(l)).join('\n');
+    return out;
+  }
+  /** ChatGPT 給的 timeline 文字 → 事件（給 mergeEntries 用） */
+  function entriesFromCourse(text, now) {
+    const out = [];
+    for (const l of String(text || '').split('\n')) {
+      const m = l.match(/^\s*-\s*(\?\?\/\?\?|\S+)\s+(.*)$/);
+      if (!m) continue;
+      const h = headDate(m[1] + ' x');
+      out.push(h ? { ms: msOf(h.mo, h.d, now), md: mdText(h), text: m[2].trim() } : { ms: -Infinity, md: '??/??', text: m[2].trim() });
+    }
+    return out;
+  }
+
+  /* ---------- 輸出成可貼進 Google Sheet 的 TSV ---------- */
+  const tsvCell = (s) => { const t = String(s == null ? '' : s).replace(/\r/g, '').replace(/\t/g, '    ').replace(/\s+$/, ''); return /["\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const tsv = (rows) => rows.map((r) => r.map(tsvCell).join('\t')).join('\n');
+
+  /* ---------- 同一份內容的 HTML：用 Google Sheet 自己的剪貼簿格式 ---------- */
+  // 一般 Ctrl+V 貼上就帶格式：靠上、自動換行、字小一點，表格欄（Abx、Lab、Meds）用等寬字型才對得齊。
+  // 2026-12-06 在 Google Sheet 試過：要有 <google-sheets-html-origin> 才會保留連續空白，
+  // 儲存格裡的換行要寫成真正的換行字元（只寫 <br> 會被吃掉）。
+  const SHEET_FONT = 'Arial', SHEET_MONO = 'Roboto Mono';
+  function sheetHtml(rows, opt = {}) {
+    const { size = 8, mono = [5, 6, 7] } = opt;
+    const esc = (s) => String(s == null ? '' : s).replace(/\r/g, '').replace(/\s+$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const td = (s, k) => `<td style="vertical-align:top;font-family:${mono.includes(k) ? SHEET_MONO : SHEET_FONT};font-size:${size}pt;wrap-strategy:4;white-space:normal;word-wrap:break-word;">${esc(s)}</td>`;
+    return '<google-sheets-html-origin><style type="text/css"><!--td {border: 1px solid #cccccc;overflow: hidden;padding: 2px 3px 2px 3px;vertical-align: top;}br {mso-data-placement:same-cell;}--></style>'
+      + `<table xmlns="http://www.w3.org/1999/xhtml" cellspacing="0" cellpadding="0" dir="ltr" border="1" style="table-layout:fixed;font-size:${size}pt;font-family:${SHEET_FONT};width:0px;border-collapse:collapse;border:none" data-sheets-root="1"><tbody>`
+      + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
+  }
+
+  // ---- 含糖點滴與靜脈營養的熱量 ----
+  // 糖與胺基酸都用 4 kcal/g，跟 Bfluid 仿單的 420 kcal/1000 mL（Glucose 7.5%＋Amino acid 3%）一致；脂肪乳劑 10% 1.1、20% 2.0 kcal/mL。
+  // 濃度從學名（「Amino Acid 3%, Glucose 7.5%」「Dextrose 50%」）、藥名（D5W、G10W、Vitagen 50%）或下表的品名取得。
+  // 台大五號：Taiwan FDA 許可證每 mL 含 dextrose anhydrous 100 mg（10%）；台大一號、二號分別是 3.8%、3.3%。
+  const KCAL_G = 4;
+  const KNOWN_GLU = [[/taita\s*no\.?\s*5\b|台大?\s*5|台大五號/i, 10], [/taita\s*no\.?\s*1\b|台大?\s*1\b|台大一號/i, 3.8], [/taita\s*no\.?\s*2\b|台大?\s*2\b|台大二號/i, 3.3]];
+  const PER_DAY = (f) => {
+    const s = String(f || '').toUpperCase().replace(/\s+/g, '');
+    if (/^(?:QD|DAILY|QAM|QPM|HS|QN)$/.test(s)) return 1;
+    if (/^(?:BID|Q12H)$/.test(s)) return 2;
+    if (/^(?:TID|Q8H)$/.test(s)) return 3;
+    if (/^(?:QID|Q6H)$/.test(s)) return 4;
+    if (/^QOD$/.test(s)) return 0.5;
+    const h = s.match(/^Q(\d{1,2})H$/); if (h && +h[1] > 0) return 24 / +h[1];
+    return null;
+  };
+  const pct = (s, re) => { const m = String(s || '').match(re); return m ? parseFloat(m[1]) : 0; };
+  function fluidKcal(m) {
+    const name = String(m.name || ''), gen = String(m.generic || '');
+    const mlOf = (s) => { const x = String(s || '').match(/([\d.]+)\s*(?:mL|ml|cc)\b/); return x ? parseFloat(x[1]) : 0; };
+    let ml = mlOf(m.dose);
+    if (!ml) { const n = String(m.dose || '').match(/^\s*([\d.]+)\s*(?:bag|btl|bot|瓶|袋)/i); const v = mlOf((name.match(/[\d.]+\s*mL\s*\/\s*(?:bag|btl|bot)/i) || [])[0]); if (n && v) ml = parseFloat(n[1]) * v; }
+    const per = PER_DAY(m.freq);
+    // 三合一袋（Kabiven、Olimel…）學名的濃度是各腔室的，不能直接相加；沒有可靠的總熱量就不寫
+    if (!ml || !per || /kabiven|olimel|nutriflex|clinimix|omegaflex/i.test(name)) return null;
+    let glu = pct(gen, /(?:glucose|dextrose)[^,;%]*?([\d.]+)\s*%/i)
+      || pct(name, /^\s*(?:\([^)]*\)\s*)?[DG](\d{1,2}(?:\.\d)?)\s*(?:W|S|NS|\/|\s|$)/i)
+      || ((/glucose|dextrose/i.test(gen) || /vitagen|dextrose|glucose/i.test(name)) && pct(name, /([\d.]+)\s*%/));
+    if (!glu) { const k = KNOWN_GLU.find(([re]) => re.test(name)); if (k) glu = k[1]; }
+    const aa = pct(gen, /amino\s*acids?[^,;%]*?([\d.]+)\s*%/i);
+    const fat = pct(gen, /(?:soybean|fish|olive|lipid|fat|triglycerides?)[^,;%]*?(10|20|30)\s*%/i);
+    const perMl = (glu + aa) / 100 * KCAL_G + ({ 10: 1.1, 20: 2, 30: 3 }[fat] || 0);
+    return perMl ? Math.round(ml * per * perMl / 10) * 10 : null;
+  }
+
+  /* ---------- Nutrition：膳食醫令＋含糖點滴與靜脈營養（交班單與病程頁的帶入共用） ---------- */
+  // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
+  const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
+  // 含糖點滴與靜脈營養（使用者 2026-12-09：Nutrition 除了膳食醫令，也列 D5W、Taita No.5、Bfluid (PPN)、TPN 這類）。
+  // 認法：名稱開頭（D5W、G5W、Taita、Bfluid、(PPN)、(TPN)、Kabiven…）、學名含 Glucose／Dextrose、或 ATC B05BA（靜脈營養）／B05BB02（含醣電解質液）。
+  // PRN、STAT、ONCE（低血糖打的 D50 這類）與口服不算
+  const NUTRI_NAME = /^\s*(?:\((?:PPN|TPN)\)|D\d{1,2}(?:W|S|NS|\/|\s)|G\d{1,2}W\b|dextrose|glucose|taita|b-?fluid|kabiven|smof|olimel|clinimix|nutriflex|aminoplasmal|lipofundin|intralipid|omegaven)/i;
+  // 洗腎室的「AS ORDER」Vitagen 20 mL 也不算
+  const isNutri = (m) => !/PRN|STAT|^ST$|ONCE|AS\s*ORDER/i.test(m.freq || '') && !/^(?:PO|SL|TOP|EXT|IH|NG)/i.test(m.route || '')
+    && (NUTRI_NAME.test(m.name) || /glucose|dextrose/i.test(m.generic || '') || (m.atc || []).some((c) => /^B05BA|^B05BB02/.test(c)));
+  // 「(PPN) Bfluid 1000 mL/bag」→「Bfluid (PPN) 1000 mL QD ≈420 kcal/d」；濃度在品名裡的保留（Vitagen 50%），流速不寫（使用者 2026-12-09）
+  const nutriName = (s) => String(s || '').replace(/^\s*\((?:PPN|TPN)\)\s*/i, '').replace(/^[^\x00-\x7F]+\s*/, '')
+    .replace(/\s+[\d.]+\s*(?:mL|ml|L)\s*\/\s*\S+.*$/, '').replace(/\s*\([^)]*\)\s*$/, '').replace(/\bInj(?:ection)?\.?\s*/i, '').replace(/\s+/g, ' ').trim();
+  const nutriLines = (list) => {
+    const kc = list.map((m) => fluidKcal(m));
+    const lines = list.map((m, i) => {
+      const tag = (String(m.name).match(/^\s*\((PPN|TPN)\)/i) || [])[1];
+      return [nutriName(m.name) || medName(m.name) || m.name, tag && `(${tag.toUpperCase()})`, m.dose, m.freq, kc[i] && `≈${kc[i]} kcal/d`].filter(Boolean).join(' ');
+    });
+    const known = kc.filter(Boolean);
+    if (known.length > 1) lines.push(`IV ≈${known.reduce((a, b) => a + b, 0)} kcal/d`);
+    return lines;
+  };
+  // diet：飲食醫令的每一行（his.js diet()）；today：今天的給藥紀錄（his.js mar().today）
+  const nutritionLines = (diet, today) => [...(diet || []), ...nutriLines((today || []).filter(isNutri))];
+
+  /* ---------- Meds 分類：ATC 第一碼（使用者 2026-12-09） ---------- */
+  const ATC_GROUP = [['A', '腸胃與代謝'], ['B', '血液'], ['C', '心血管'], ['H', '荷爾蒙'], ['J', '抗感染'], ['L', '抗腫瘤與免疫'], ['N', '神經'], ['R', '呼吸'],
+    ['M', '肌肉骨骼'], ['G', '泌尿生殖'], ['D', '皮膚'], ['S', '眼耳'], ['P', '抗寄生蟲'], ['V', '其他']];
+  // items：{ atc: [ATC 碼], start: ms, ... } → [{ name, items }]，分類照上表的順序，類內照開始時間（早的在前）
+  function medGroups(items) {
+    const keyOf = (x) => { const c = String((x.atc || [])[0] || '').trim().charAt(0).toUpperCase(); return ATC_GROUP.some(([k]) => k === c) ? c : 'V'; };
+    const t = (x) => (Number.isFinite(x.start) ? x.start : Infinity);
+    return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
+  }
+
+  return { medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+})();
+if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
 // ---- src/workspace/view.js ----
 // Progress note 工作畫面的顯示層：把資料模型 M 畫進 shadow root。不碰網路，也不碰病歷表單。
@@ -5363,7 +6056,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   root.innerHTML = `<style>${PNW_CSS}</style>${PNW_VIEW.SHELL}`;
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
-  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
+  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
   // 檢驗帳本（報告頁×未發送檢驗進度×醫囑，以檢體單號對帳）。未發送頁或醫囑沒載入時給 null，帳本就不判斷 pending／not collected
   M.ledger = () => {
     const ok = (k) => !M.loading.has(k) && !M.err[k];
@@ -5799,6 +6492,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const abxTa = all.find((t) => linesOf(t).some((l) => ABX_HEAD.test(l)));
     if (abxTa) { const r = abxMergeInto(abxTa); if (r.why) skip.push('Abx：' + r.why); else done.push(`${free ? '' : nm(abxTa) + ' 的 '}[Abx]（${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}）`); }
 
+    // 3c. [Nutrition]：有這一段才補（膳食醫令＋含糖點滴與靜脈營養）
+    const nuTa = all.find((t) => linesOf(t).some((l) => NUTRI_HEAD.test(l)));
+    if (nuTa) { const r = nutriMergeInto(nuTa); if (r.why) skip.push('Nutrition：' + r.why); else done.push(`${free ? '' : nm(nuTa) + ' 的 '}[Nutrition]（${nutriMsg(r)}）`); }
+
     // 4. 影像、5. 病原：跟 Lab 同一個欄位，各自一段。[Image] 接在 [Lab] 後面；[Pathogen] 接在 [Abx] 後面，沒有 [Abx] 就接在 [Lab] 後面
     if (target) {
       const pre = free ? '' : nm(target) + ' 的 ';
@@ -5855,11 +6552,47 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
+  /* ---------- [Nutrition]：膳食醫令＋今天的含糖點滴與靜脈營養（和交班單同一套寫法） ---------- */
+  // 只加不刪：已經有的那一行不動；同一種點滴（品名相同）劑量或頻率變了就換掉那一行；「IV ≈N kcal/d」總和換成新的；其餘接在段尾
+  const NUTRI_HEAD = /^\s*\[(?:Nutrition|Nutri|Diet|營養|飲食)\]/i;
+  const nutriItems = () => PNW_HANDOFF_CORE.nutritionLines(M.diet, (M.meds && M.meds.today) || []);
+  const nutriKey = (l) => { const t = String(l).replace(/^\s*[-.•*]\s*/, '').trim(); return /^IV\s*≈/i.test(t) ? 'IV≈' : /^[A-Za-z]/.test(t) ? t.split(/\s+\d/)[0].toLowerCase().replace(/\s+/g, ' ') : ''; };
+  const nutriMsg = (r) => [r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、');
+  function nutriMergeInto(ta) {
+    if (M.loading.has('diet') || M.loading.has('meds')) return { why: '飲食醫令或給藥紀錄還在載入' };
+    const want = nutriItems();
+    if (!want.length) return { why: M.err.diet && M.err.meds ? '飲食醫令與給藥紀錄都抓不到' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' };
+    const lines = linesOf(ta);
+    let b = block(lines, NUTRI_HEAD);
+    if (!b) return { why: 'note 裡沒有 [Nutrition] 段' };
+    const norm = (x) => String(x).replace(/^\s*[-.•*]\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    let updated = 0, added = 0;
+    for (const w of want) {
+      const cur = lines.slice(b.from, b.to);
+      if (cur.some((l) => norm(l) === norm(w))) continue;
+      const k = nutriKey(w);
+      const hit = k ? cur.findIndex((l) => nutriKey(l) === k) : -1;
+      if (hit >= 0) { const l = lines[b.from + hit]; lines[b.from + hit] = (l.match(/^\s*(?:[-.•*]\s*)?/) || [''])[0] + w; updated++; }
+      else { lines.splice(b.to, 0, w); b = { ...b, to: b.to + 1 }; added++; }
+    }
+    if (!updated && !added) return { why: '[Nutrition] 已經是最新的' };
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { updated, added };
+  }
+  function nutriMerge() {
+    const ta = (shown(picked) && linesOf(picked).some((l) => NUTRI_HEAD.test(l)) && !picked.readOnly && !picked.disabled ? picked : null) || fields().find((t) => linesOf(t).some((l) => NUTRI_HEAD.test(l)) && !t.readOnly && !t.disabled);
+    if (!ta) { view.say('note 裡沒有 [Nutrition] 段', 'warn'); return; }
+    const r = nutriMergeInto(ta);
+    view.say(r.why || `已更新${where(ta)} [Nutrition]：${nutriMsg(r)}（Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
+  }
+
   /* ---------- 帶入列：游標停在哪一段，就把那一段用得到的資料放在工作畫面最上面 ---------- */
   const SEC_KIND = [
     [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
     [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
-    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'],
+    [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'], [/^(?:Nutrition|Nutri|Diet|營養|飲食)$/i, 'nutrition'],
   ];
   /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
   function sectionAt(ta) {
@@ -5895,6 +6628,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
       case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
       case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
+      case 'nutrition': { const ls = nutriItems(); return ls.length ? { title: '[Nutrition]', items: [{ label: '更新 [Nutrition]', act: nutriMerge, main: true, tip: '飲食醫令與今天的含糖點滴、PPN／TPN：沒寫的接在段尾，同一種點滴劑量或頻率變了就換掉那一行；其他手寫的不動' }, { label: '全部', text: ls.join('\n') }, ...ls.map((l) => ({ label: l, text: l }))] } : { title: '[Nutrition]', hint: M.loading.has('diet') || M.loading.has('meds') ? '飲食醫令與給藥紀錄載入中…' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' }; }
       case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
       default: return null;
     }
@@ -6060,7 +6794,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
 
   /* ---------- 抓資料 ---------- */
-  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'pacsList', 'tubes', 'meds'];
+  const KEYS = ['notes', 'tpr', 'io', 'labs', 'pending', 'abx', 'orders', 'nursing', 'handoff', 'pacs', 'pacsList', 'tubes', 'meds', 'diet'];
   function pickBase(notes) {
     if (!notes.length) return NaN;
     const today = HIS.dayStart((+new Date()));
@@ -6117,6 +6851,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     pacs: () => part('pacs', S.pacs, (v) => { M.pacs = v; }),
     pacsList: () => part('pacsList', () => S.pacsList(30), (v) => { M.pacsList = v; }),
     tubes: () => part('tubes', S.tubes, (v) => { M.tubes = v; }),
+    diet: () => part('diet', S.diet, (v) => { M.diet = v; }),
     meds: () => part('meds', () => S.mar(fin(M.base) ? M.base : (+new Date()) - DAY), (v) => { M.meds = v; }),
   };
   async function load() {
@@ -6273,671 +7008,6 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   document.body.appendChild(btn);
 })();
 
-// ---- src/workspace/handoff-core.js ----
-// 全病房交班單的整理規則（純函式，不碰 HIS、不碰畫面）：段落名稱對照、timeline 解析與合併、
-// 診斷與計畫段落、Lab 表格只留最近 3 列、ChatGPT 指令與回覆。資料怎麼抓在 handoff.js。
-// 段落名稱的別名是 2026-12-06 看過 11D 全部 28 位病人的 note 後整理的。
-const PNW_HANDOFF_CORE = (() => {
-  'use strict';
-  const pad2 = (n) => String(n).padStart(2, '0');
-  const DAY = 86400000;
-
-  /* ---------- 段落名稱 → 交班單的位置 ---------- */
-  const KIND = [
-    ['event', /^(?:today'?s?\s+|interval\s+|recent\s+)?(?:events?|timeline|(?:hospital\s+|clinical\s+)?course)(?:\s*\/\s*timeline)?$/i],
-    ['abx', /^(?:abx|anti|anti-?biotics?|antibotics|antimicrobials?)$/i],
-    ['pathogen', /^(?:pathogens?|patho|cultures?|cx|microbiology|positive\s+cultures?)$/i],
-    ['lab', /^(?:lab(?:oratory)?(?:\s+(?:data|summary))?|labs)$/i],
-    ['pacs', /^(?:images?(?:\s+reports?)?|imaging|cxr|ct|mri|kub|x-?ray|brain\s+ct|chest\s+ct)$/i],
-    ['exam', /^(?:(?:cardiac\s+|neuro\s+|heart\s+)?echo|ekg|ecg|eeg|pocus|sono|other\s+examinations?|pft|ncs|emg)$/i],
-    ['nutrition', /^(?:nutrition|nutri|diet)$/i],
-    ['o2', /^(?:resp(?:iratory|iration)?|ventilat(?:ion|or)|o2(?:\s+demand)?|oxygen)$/i],
-    ['cir', /^(?:cir(?:culation)?|cv|cvs|hemodynamics?|vasopressors?|inotropes?)$/i],
-    ['tube', /^(?:tubes?|lines?|catheters?|管路)$/i],
-    ['pe', /^(?:pe|focused\s+pe|exam|pe\s*\/\s*ne|ne|physical\s+exam(?:ination)?)$/i],
-    ['vs', /^(?:v\/s|vs|vitals?|vital\s+signs?)$/i],
-    ['meds', /^(?:meds?|medications?|用藥)$/i],
-    ['io', /^(?:i\/o|io)$/i],
-    ['code', /^(?:code(?:\s*\/\s*key\s+person)?|key\s+person|caregiver|dnr)$/i],
-    ['diag', /^(?:(?:active|underlying|inactive|resolved)(?:\s+(?:problems?|diseases?|diagnos[ie]s))?|past\s+history|diagnos[ie]s)$/i],
-  ];
-  const kindOf = (h) => { const t = String(h || '').replace(/[:：]\s*$/, '').trim(); for (const [k, re] of KIND) if (re.test(t)) return k; return 'plan'; };
-
-  /** 把一段文字切成段落：[X]、==X==、<X>（字母開頭）、----[X]---- 都算標題；[11/14] 這種日期不算 */
-  const SHORT_KIND = new Set(['code', 'nutrition', 'o2', 'cir', 'tube', 'pe', 'vs', 'io', 'meds']);
-  function sections(text) {
-    const out = [];
-    let cur = { h: '', kind: 'pre', lines: [] };
-    out.push(cur);
-    for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
-      const l = raw.replace(/^\s*[AP]:\s(?=\s*\[)/, '');
-      let m = l.match(/^\s*-*\s*\[([^\]\n]{1,40})\]\s*-*\s*(.*)$/);
-      if (m && /^\d{1,2}\/\d{1,2}$/.test(m[1].trim())) m = null;
-      // timeline 裡縮排的續行「       [POCUS] no PE, IVC 15mm」是行內標記，不是段落標題（使用者 2026-12-09：20-03 的事件跑進 [POCUS]）
-      if (m && /^(?:\t|\s{2,})/.test(l) && m[2] && m[2].trim()) m = null;
-      if (!m) { const e = l.match(/^\s*={2,}\s*([^=\n]{1,40}?)\s*={2,}\s*$/); if (e) m = [e[0], e[1], '']; }
-      if (!m) { const e = l.match(/^\s*<([A-Za-z][^>\n]{0,30})>\s*(.*)$/); if (e) m = [e[0], e[1], e[2]]; }
-      if (!m) { const e = l.match(/^\s*\{([^}\n]{1,30})\}\s*$/); if (e) m = [e[0], e[1], '']; }
-      // 「# Fournier's gangrene」「# AKI & PE:」：一個 # 加空白再接字（「#. 診斷」「#1 …」不算）；[Active] 底下的「# 診斷」也不算
-      if (!m && cur.kind !== 'diag') { const e = l.match(/^\s*#{1,2}\s+([A-Za-z][^\n]{0,60}?)\s*:?\s*$/); if (e) m = [e[0], e[1], '']; }
-      // [Code/Key person]、[Nutrition] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有標題；
-      // 看到「#」開頭的行就結束短欄位，後面算計畫（使用者 2026-12-09：22-01 的 Code、20-03 的 Nutrition 吃進了 A/P）
-      if (!m && SHORT_KIND.has(cur.kind) && /^\s*#/.test(l)) { cur = { h: '', kind: 'plan', lines: [raw] }; out.push(cur); continue; }
-      if (m) {
-        cur = { h: m[1].trim(), kind: kindOf(m[1]), lines: [] };
-        if (m[2] && m[2].trim()) cur.lines.push(m[2].trim());
-        out.push(cur);
-        continue;
-      }
-      cur.lines.push(raw);
-    }
-    for (const s of out) { while (s.lines.length && !s.lines[s.lines.length - 1].trim()) s.lines.pop(); while (s.lines.length && !s.lines[0].trim()) s.lines.shift(); }
-    return out.filter((s) => s.kind !== 'pre' || s.lines.length);
-  }
-
-  /* ---------- 日期 ---------- */
-  // 一行開頭的日期：2026/12/01、12/1、<12/01>、1120、092X、0603–0911。回傳 { mo, d, dx, mo2, d2, rest }
-  function headDate(line) {
-    const s = String(line || '');
-    let m = s.match(/^\s*(?:[-‧•*]\s*)?[<(\[]?(\d{4})[/-](\d{1,2})[/-](\d{1,2})[>)\]]?(?:\s*[-–~]\s*(?:\d{4}[/-])?(\d{1,2})[/-](\d{1,2}))?\s*[:：,]?\s*(.*)$/);
-    if (m) return ok(+m[2], m[3], m[4] && +m[4], m[5], m[6]);
-    m = s.match(/^\s*(?:[-‧•*]\s*)?[<(\[]?(\d{1,2})\/(\d{1,2}|[0-3]X)[>)\]]?(?:\s*[-–~]\s*(\d{1,2})\/(\d{1,2}))?(?![\d/])\s*[:：,]?\s*(.*)$/i);
-    if (m) return ok(+m[1], m[2], m[3] && +m[3], m[4], m[5]);
-    m = s.match(/^\s*(?:[-‧•*]\s*)?(0[1-9]|1[0-2])([0-3][0-9X])(?:\s*[-–~]\s*(0[1-9]|1[0-2])([0-3][0-9]))?(?![\d:])\s*[:：,]?\s*(.*)$/i);
-    if (m) return ok(+m[1], m[2], m[3] && +m[3], m[4], m[5]);
-    return null;
-    function ok(mo, dRaw, mo2, d2, rest) {
-      const dx = /X/i.test(dRaw);
-      const d = dx ? +String(dRaw)[0] * 10 + 5 : +dRaw;
-      if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
-      if (!dx && +dRaw === 0) return null;
-      if (mo2 && !(mo2 >= 1 && mo2 <= 12 && +d2 >= 1 && +d2 <= 31)) return null;
-      return { mo, d, dx: dx ? String(dRaw).toUpperCase() : '', mo2: mo2 || 0, d2: d2 ? +d2 : 0, rest: String(rest || '').trim() };
-    }
-  }
-  /** 沒寫年份的月日：取不超過 now 後兩天的最近那一年 */
-  function msOf(mo, d, now) {
-    const y = new Date(now).getFullYear();
-    let t = new Date(y, mo - 1, d).getTime();
-    // course 記的是已經發生的事：比今天晚兩天以上的月日是去年（例如 12 月看到過去病史的「12/16 化療」）
-    if (t > now + 2 * DAY) t = new Date(y - 1, mo - 1, d).getTime();
-    return t;
-  }
-  const mdText = (h) => (h.dx ? `${pad2(h.mo)}/${h.dx}` : `${pad2(h.mo)}/${pad2(h.d)}`) + (h.mo2 ? `–${pad2(h.mo2)}/${pad2(h.d2)}` : '');
-
-  /* ---------- timeline ---------- */
-  const cleanCont = (l) => l.trim().replace(/^[-‧•*]\s+/, '').replace(/^>\s*/, '→ ');
-  /**
-   * 從幾行文字抓出日期開頭的事件。日期下面的縮排行、> 或 → 開頭的行，接在同一筆後面（用「; 」接）。
-   * 沒有日期、出現在第一筆之前的行不收。回傳 [{ ms, md, text }]
-   */
-  const indentOf = (l) => (String(l).match(/^[ \t]*/)[0].replace(/\t/g, '    ')).length;
-  // 續行：比日期行縮排深、或 > → - 開頭；緊接在下面（沒空行）的短行也算。
-  // 空行後頂格的句子、「Medical:」「PT:」這種小標、超過 150 字的長段落都是 timeline 後面另寫的敘述，不接
-  const isCont = (raw, cur, gap) => {
-    const t = raw.trim();
-    if (/^#/.test(t)) return false; // 「#. 診斷」：問題清單，不是這一筆的內容
-    if (indentOf(raw) >= cur.indent + 2 || /^(?:>|→|[-‧•*]\s)/.test(t)) return t.length <= 300;
-    if (gap || t.length > 150) return false;
-    return !/^[A-Za-z][\w /&.-]{0,30}[:：]$/.test(t);
-  };
-  function entries(lines, now) {
-    const out = [];
-    let cur = null, gap = false;
-    for (const raw of lines) {
-      if (!raw.trim()) { gap = true; continue; }
-      if (/^\s*[=\-~_*]{3,}\s*$/.test(raw)) continue;
-      const wasGap = gap; gap = false;
-      const h = headDate(raw);
-      // 比這一筆的日期行縮排更深的行算續行，即使它也是日期開頭（「1117 …」底下的「     11/13 broncho …」）
-      if (h && (h.rest || h.mo2) && !(cur && indentOf(raw) >= cur.indent + 3)) {
-        cur = { ms: msOf(h.mo, h.d, now), md: mdText(h), text: h.rest, indent: indentOf(raw) };
-        out.push(cur);
-        continue;
-      }
-      if (!cur) continue;
-      if (!isCont(raw, cur, wasGap)) { cur = null; continue; } // 敘述開始：到下一個日期行之前都不接
-      const c = cleanCont(raw); if (c) cur.text = cur.text ? `${cur.text}; ${c}` : c;
-    }
-    return out.map((e) => ({ ms: e.ms, md: e.md, text: e.text.replace(/\s*[=]{3,}\s*$/, '').replace(/\s+/g, ' ').replace(/^[:：,;\s]+/, '').trim() })).filter((e) => e.text);
-  }
-  /** 一份來源裡的 timeline：Event 類段落；都沒有而且 whole 為真時，看開頭沒有標題的那一段 */
-  function timelineOf(text, now, whole) {
-    const secs = sections(text);
-    const ev = secs.filter((s) => s.kind === 'event');
-    let es = ev.flatMap((s) => entries(s.lines, now));
-    if (!es.length && whole) es = entries((secs.find((s) => s.kind === 'pre') || { lines: [] }).lines, now);
-    return es;
-  }
-  /** 沒寫日期的「Today event」：整段當作 note 那天的一筆（最多兩行） */
-  function todayEvent(text, noteMs) {
-    for (const s of sections(text)) {
-      if (s.kind !== 'event' || !/today|interval|recent/i.test(s.h)) continue;
-      const ls = s.lines.map((l) => l.trim()).filter(Boolean);
-      if (!ls.length || ls.some((l) => headDate(l))) continue;
-      const d = new Date(noteMs);
-      return [{ ms: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), md: `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`, text: ls.slice(0, 2).map(cleanCont).join('; ') }];
-    }
-    return [];
-  }
-  const words = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9一-鿿]+/g, ' ').split(' ').filter((w) => w.length > 1));
-  function similar(a, b) {
-    const A = words(a), B = words(b);
-    if (!A.size || !B.size) return a.trim() === b.trim();
-    let n = 0; for (const w of A) if (B.has(w)) n++;
-    return n / Math.min(A.size, B.size) >= 0.6;
-  }
-  /** 幾份來源的事件合在一起：同一天、內容相近的只留字多的那筆；照日期排 */
-  function mergeEntries(lists) {
-    const out = [];
-    for (const list of lists) for (const e of list) {
-      const dup = out.find((x) => x.md === e.md && similar(x.text, e.text));
-      if (dup) { if (e.text.length > dup.text.length) dup.text = e.text; continue; }
-      out.push({ ...e });
-    }
-    return out.sort((a, b) => a.ms - b.ms);
-  }
-  /** 交班單的 course：只留入院前 14 天以後、最多 30 筆；略掉的寫一行說明 */
-  function courseText(es, admMs, max = 30) {
-    let list = es;
-    const notes = [];
-    if (Number.isFinite(admMs)) {
-      const old = list.filter((e) => e.ms > -Infinity && e.ms < admMs - 14 * DAY);
-      if (old.length) { list = list.filter((e) => !old.includes(e)); notes.push(`入院兩週前的 ${old.length} 筆`); }
-    }
-    if (list.length > max) { notes.push(`較早的 ${list.length - max} 筆`); list = list.slice(-max); }
-    return [notes.length ? `（略：${notes.join('、')}）` : '', ...list.map((e) => `- ${e.md} ${e.text}`)].filter(Boolean).join('\n');
-  }
-
-  /* ---------- 敘述型 course 是不是要交給 ChatGPT ---------- */
-  function isNarrative(text) {
-    const ls = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
-    if (!ls.length) return false;
-    const long = ls.filter((l) => l.length > 120).length;
-    return String(text).length > 200 && long >= 1 && long >= ls.length * 0.3;
-  }
-
-  /* ---------- 診斷 ---------- */
-  /** [Active]…[Underlying] 那一段（含其他診斷類標題），到下一個不是診斷的標題為止 */
-  function diagnosisOf(text) {
-    const secs = sections(text);
-    const i = secs.findIndex((s) => /^active\b/i.test(s.h));
-    if (i < 0) {
-      // 沒有 [Active]，只有「[Diagnosis]」底下一串 #.（free note 的寫法）
-      const d = secs.find((s) => /^diagnos[ie]s$/i.test(s.h) && /^\s*#/.test(s.lines.join('\n').trim()));
-      return d ? d.lines.join('\n').trim() : '';
-    }
-    const out = [];
-    for (let k = i; k < secs.length && secs[k].kind === 'diag' && !/^diagnos[ie]s$/i.test(secs[k].h); k++) {
-      const body = secs[k].lines.join('\n').trim();
-      const h = /^active/i.test(secs[k].h) ? 'Active' : /^underlying/i.test(secs[k].h) ? 'Underlying' : secs[k].h;
-      if (body) out.push(`[${h}]\n${body}`);
-    }
-    return out.join('\n\n');
-  }
-  /** admission note 的大標題「臆斷(Tentative Diagnosis)」與「S：」「P：」換成 ==…== 段落標題，之後就能用 sections() 切 */
-  function admNorm(text) {
-    return String(text || '').split('\n').map((l) => {
-      const m = l.match(/^\s*[^\n[\]#:：]{1,20}\(\s*([A-Za-z][A-Za-z &/-]{2,40}?)\s*\)\s*$/);
-      if (m) return `==${m[1]}==`;
-      const s = l.match(/^\s*([SOAP])\s*[：:]\s*$/);
-      return s ? `==${s[1]}==` : l;
-    }).join('\n');
-  }
-  /** admission note 的病史（HPI）：去掉開頭那串 #. 過去病史，只留敘述段落 */
-  function hpiOf(adm) {
-    const t = String(adm || '');
-    const m = t.match(/(?:病史\s*\(\s*Brief History\s*\)|Present\s+illness[^\n]*)\n([\s\S]*?)(?=\n[^\n]{0,20}\((?:Past|Personal|Family|Review|Physical|Allerg|Travel|Medication|Social|Occupation)[^)]*\)|\n\s*(?:過去病史|個人史|家族史|理學檢查|Past\s+(?:medical\s+)?history\s*[:：]?\s*\n)|$)/i);
-    if (!m) return '';
-    const out = [];
-    let skip = false;
-    for (const l of m[1].split('\n')) {
-      if (/^\s*#/.test(l)) { skip = true; continue; }
-      if (skip && (/^\s+\S/.test(l) || /^\s*-\s/.test(l))) continue;
-      if (!l.trim()) { skip = false; out.push(''); continue; }
-      skip = false;
-      if (/^\s*(?:\[?present illness\]?|history of present illness)\s*:?\s*$/i.test(l)) continue;
-      out.push(l.trim());
-    }
-    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  }
-
-  /* ---------- 計畫與其他段落 ---------- */
-  // note 裡只有「======」「-----」的分隔線不帶進交班單
-  const secText = (s) => { const b = s.lines.filter((l) => !/^\s*[=\-_~*]{3,}\s*$/.test(l)).join('\n').trim(); return (s.h ? `[${s.h}]\n${b}` : b).trim(); };
-  /** note 裡各段落依交班單位置分好：{ plan:[], pe:[], o2:[], ... }（各是 [X] 段落文字） */
-  function bucket(text) {
-    const b = {};
-    for (const s of sections(text)) {
-      if (s.kind === 'pre' || !s.lines.join('').trim()) continue;
-      (b[s.kind] = b[s.kind] || []).push(secText(s));
-    }
-    return b;
-  }
-
-  /* ---------- 等寬字型下的顯示寬度：中日韓字（「危」「住」）佔兩格 ---------- */
-  const WIDE = /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/;
-  const dw = (s) => { let n = 0; for (const ch of String(s)) n += WIDE.test(ch) ? 2 : 1; return n; };
-  const pad = (s, w) => String(s) + ' '.repeat(Math.max(0, w - dw(s)));
-
-  /* ---------- Lab：交班用的精簡表格 ---------- */
-  // 每組一張表：表頭第一欄寫組名（不另起「#. 組名」與 Date 行），組與組之間不空行。
-  // opt.keep：每張表最多幾列；opt.keepRow(md)：這一列的日期要不要留（例如最後一次抽血前 7 天內）；
-  // opt.keepPending(md)：整天 pending 的那行要不要留；opt.drop：不要的組（預設 DC）；opt.cell：單格最多幾個字
-  const LAB_SHORT = { hemogram: 'CBC', 'renal & e-': 'Renal', coagulation: 'Coag', 'tumor marker': 'Tumor', 'pleural effusion': 'Pleural', pancreas: 'Panc', others: 'Other', thyroid: 'Thyroid' };
-  const labShort = (t) => LAB_SHORT[t.toLowerCase()] || (t.length > 8 ? t.split(/[\s&,(]/)[0].slice(0, 8) : t);
-  // opt.level(欄名, 列的日期標籤, 原始值) → 'hi'｜'lo'｜null：有給時，高的值後面加「↑」、低的加「↓」
-  // （使用者 2026-12-09 要高低上色；Google Sheet 貼上做不到一格裡部分上色，改用標記，Sheet 端的 Apps Script 依標記上色）
-  function trimLab(labText, opt = {}) {
-    const { keep = 3, keepRow = () => true, keepPending = () => true, drop = /^DC$/i, cell = 14, level = null } = opt;
-    const out = [];
-    const groups = [];
-    let g = null;
-    for (const line of String(labText || '').replace(/\r/g, '').split('\n')) {
-      const m = line.match(/^#\.\s*(.+?):?\s*$/);
-      if (m) { g = { name: m[1].trim(), blocks: [], extra: [] }; groups.push(g); continue; }
-      if (!g || !line.trim()) continue;
-      if (/^\s/.test(line)) { g.blocks.push({ head: line, rows: [] }); continue; }
-      // 「12/05  pending (CBC)」：整天還沒出結果的那一行，不是表格列。
-      // 「12/04  pending  pending  -  2.40」是第一格剛好 pending 的表格列，要留在表裡
-      if (/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(line)) { if (keepPending(line.trim().split(/\s/)[0])) g.extra.push(line.trim().replace(/\s{2,}/, ' ')); continue; }
-      if (g.blocks.length) g.blocks[g.blocks.length - 1].rows.push(line); else g.extra.push(line.trim());
-    }
-    for (const gr of groups) {
-      if (drop && drop.test(gr.name)) continue;
-      const label = labShort(gr.name);
-      // 組名放在第一張還有資料的表（寬的組會拆成兩張表，例如 A gas、Urine）
-      const tables = [];
-      for (const b of gr.blocks) {
-        const t = rebuild(b.head, b.rows.filter((r) => keepRow(r.trim().split(/\s/)[0])).slice(-keep), tables.length ? '' : label, cell, level);
-        if (t) tables.push(t);
-      }
-      if (!tables.length && !gr.extra.length) continue;
-      out.push(...tables, ...gr.extra.map((x) => (tables.length ? x : `${label} ${x}`)));
-    }
-    return out.join('\n');
-  }
-  // 檢驗整理的表格用 2 格欄距、靠左對齊：「所有列在該位置都是空白」的地方就是欄界（表頭第一欄是空白）
-  function cutter(lines) {
-    const w = Math.max(...lines.map((l) => l.length));
-    const blank = [];
-    for (let i = 0; i < w; i++) blank[i] = lines.every((l) => (l[i] || ' ') === ' ');
-    const cuts = [0];
-    // 欄距至少 2 格；「11/30 21:37」這種日期加時間的標籤中間只有 1 格，不切開
-    for (let i = 2; i < w; i++) if (!blank[i] && blank[i - 1] && blank[i - 2]) cuts.push(i);
-    return (l) => cuts.map((s, k) => (l.slice(s, k + 1 < cuts.length ? cuts[k + 1] : undefined) || '').trim());
-  }
-  // 抗藥性基因篩檢（CRE 的 IMP／NDM／VIM／KPC／OXA-48、CTX-M、vanA 等）不放 Lab，搬到 [Pathogen]。
-  // 回傳拿掉那幾欄後的檢驗整理文字（格式不變，給 trimLab 用），和每次的結果 { md, label, res }
-  const RESIST = /^(?:IMP|NDM|VIM|KPC|OXA-?48(?:-like)?|CTX-M|mecA|vanA|vanB)$/i;
-  const NIL = (c) => !c || c === '-';
-  function pullLab(labText, re = RESIST) {
-    const src = String(labText || '').replace(/\r/g, '').split('\n');
-    const out = [], hits = [];
-    for (let i = 0; i < src.length;) {
-      const line = src[i];
-      if (!/^\s+\S/.test(line)) { out.push(line); i++; continue; }
-      // 一張表：空白開頭的表頭，加上後面以日期開頭的列
-      let j = i + 1;
-      while (j < src.length && /^\d{1,2}\/\d{1,2}\s/.test(src[j]) && !/^\d{1,2}\/\d{1,2}\s{2,}(?:pending|not collected|not received|rejected)(?:\s+\([^)]*\))?\s*$/i.test(src[j])) j++;
-      const rows = src.slice(i + 1, j);
-      const cut = cutter([line, ...rows]);
-      const H = cut(line), R = rows.map(cut);
-      const pick = H.map((h, k) => k > 0 && re.test(h));
-      if (!pick.some(Boolean)) { out.push(line, ...rows); i = j; continue; }
-      for (const r of R) {
-        const got = H.map((h, k) => (pick[k] && !NIL(r[k]) ? [h, r[k]] : null)).filter(Boolean);
-        if (!got.length) continue;
-        const vals = [...new Set(got.map((g) => g[1]))];
-        hits.push(vals.length === 1
-          ? { md: r[0].split(/\s/)[0], label: got.map((g) => g[0]).join('/'), res: vals[0] }
-          : { md: r[0].split(/\s/)[0], label: 'Resistance gene', res: got.map((g) => g.join(' ')).join(', ') });
-      }
-      const keepK = H.map((_, k) => k).filter((k) => !pick[k]);
-      const rest = R.filter((r) => keepK.slice(1).some((k) => !NIL(r[k])));
-      if (keepK.length > 1 && rest.length) {
-        const cw = keepK.map((k) => Math.max(dw(H[k]), ...rest.map((r) => dw(r[k] || '-'))));
-        const fmt = (cells) => keepK.map((k, n) => pad(cells[k] || (n ? '-' : ''), cw[n])).join('  ').replace(/\s+$/, '');
-        out.push(fmt(H), ...rest.map(fmt)); // 表頭第一欄是空白，開頭照樣是空格
-      }
-      i = j;
-    }
-    return { lab: out.join('\n'), hits };
-  }
-  function rebuild(head, rows, label = 'Date', cell = 0, level = null) {
-    if (!rows.length) return '';
-    const cut = cutter([head, ...rows]);
-    const short = (c) => (cell && c.length > cell ? c.slice(0, cell - 1) + '…' : c);
-    const H = cut(head);
-    const mark = (r, k) => { const lv = level && !NIL(r[k]) ? level(H[k], r[0], r[k]) : null; return lv === 'hi' ? '↑' : lv === 'lo' ? '↓' : ''; };
-    const R = rows.map(cut).map((r) => r.map((c, k) => (k ? short(c) + mark(r, k) : c)));
-    const keepCol = H.map((h, k) => k === 0 || R.some((r) => r[k] && r[k] !== '-'));
-    const cols = H.map((_, k) => k).filter((k) => keepCol[k]);
-    if (cols.length < 2) return '';
-    const H2 = H.map((h, k) => (k === 0 ? label : h));
-    const cw = cols.map((k) => Math.max(dw(H2[k]), ...R.map((r) => dw(r[k] || '-'))));
-    const line = (cells) => cols.map((k, j) => pad(cells[k] || (j ? '-' : ''), cw[j])).join(' ').replace(/\s+$/, '');
-    return [line(H2), ...R.map(line)].join('\n');
-  }
-
-  /* ---------- 培養／病原檢驗的結果是不是陽性（交班單粗體上色用） ---------- */
-  // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
-  const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
-  const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
-  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-  /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
-  const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
-  // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
-  const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
-  function pathoPositive(label, res) {
-    const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
-    const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
-    if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
-    // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
-    if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
-    return true;
-  }
-
-  /* ---------- 常見醫學名詞縮寫（使用者 2026-12-09：交班單看得眼花，能縮寫的縮寫） ---------- */
-  // 只換整個詞組（前後不是字母），長的詞組先換；「Type 2 diabetes mellitus (T2DM)」換完會變「T2DM」
-  const ABBR = [
-    ['T2DM', 'type 2 diabetes mellitus|type II diabetes mellitus|diabetes mellitus,? type 2|diabetes mellitus,? type II|type 2 DM|type II DM|DM,? type 2|DM,? type II'],
-    ['T1DM', 'type 1 diabetes mellitus|type I diabetes mellitus|diabetes mellitus,? type 1|type 1 DM'],
-    ['DM', 'diabetes mellitus'], ['DKA', 'diabetic ketoacidosis'], ['HHS', 'hyperosmolar hyperglycemic state'],
-    ['HCVD', 'hypertensive cardiovascular disease'], ['HHD', 'hypertensive heart disease'], ['PH', 'pulmonary hypertension'], ['HTN', 'hypertension'],
-    ['HLD', 'hyperlipidemia'], ['DLP', 'dyslipidemia'],
-    ['CAD', 'coronary artery disease'], ['ACS', 'acute coronary syndrome'],
-    ['NSTEMI', 'non-ST[- ]?(?:segment )?elevation myocardial infarction'], ['STEMI', 'ST[- ]?(?:segment )?elevation myocardial infarction'],
-    ['AMI', 'acute myocardial infarction'], ['MI', 'myocardial infarction'],
-    ['PCI', 'percutaneous coronary intervention'], ['CABG', 'coronary artery bypass graft(?:ing)?'],
-    ['HFrEF', 'heart failure with reduced ejection fraction'], ['HFmrEF', 'heart failure with mildly reduced ejection fraction'], ['HFpEF', 'heart failure with preserved ejection fraction'],
-    ['CHF', 'congestive heart failure'], ['ADHF', 'acute decompensated heart failure'], ['HF', 'heart failure'],
-    ['LVEF', 'left ventricular ejection fraction'], ['EF', 'ejection fraction'],
-    ['AF', 'atrial fibrillation'], ['AFL', 'atrial flutter'], ['RVR', 'rapid ventricular response'], ['PSVT', 'paroxysmal supraventricular tachycardia'],
-    ['VT', 'ventricular tachycardia'], ['VF', 'ventricular fibrillation'], ['SSS', 'sick sinus syndrome'], ['CAVB', 'complete (?:atrioventricular|AV) block'],
-    ['PPM', 'permanent pacemaker'], ['ICD', 'implantable cardioverter[- ]defibrillator'],
-    ['AS', 'aortic (?:valve )?stenosis'], ['AR', 'aortic (?:valve )?regurgitation'], ['MR', 'mitral (?:valve )?regurgitation'], ['TR', 'tricuspid (?:valve )?regurgitation'],
-    ['PAOD', 'peripheral arterial occlusive disease'], ['PAD', 'peripheral arter(?:y|ial) disease'], ['AAA', 'abdominal aortic aneurysm'],
-    ['DVT', 'deep vein thrombosis|deep venous thrombosis'], ['PE', 'pulmonary embolism'], ['VTE', 'venous thromboembolism'],
-    ['CPR', 'cardiopulmonary resuscitation'], ['ROSC', 'return of spontaneous circulation'], ['IHCA', 'in-hospital cardiac arrest'], ['OHCA', 'out-of-hospital cardiac arrest'],
-    ['AECOPD', 'acute exacerbation of chronic obstructive pulmonary disease|acute exacerbation of COPD'], ['COPD', 'chronic obstructive pulmonary disease'],
-    ['ARDS', 'acute respiratory distress syndrome'], ['OSA', 'obstructive sleep apnea'], ['ILD', 'interstitial lung disease'], ['IPF', 'idiopathic pulmonary fibrosis'],
-    ['HAP', 'hospital[- ]acquired pneumonia'], ['CAP', 'community[- ]acquired pneumonia'], ['VAP', 'ventilator[- ]associated pneumonia'], ['HCAP', 'health ?care[- ]associated pneumonia'],
-    ['PJP', 'pneumocystis(?: jirovecii)? pneumonia'], ['URI', 'upper respiratory (?:tract )?infection'],
-    ['PNA', 'pneumonia'], // 使用者 2026-12-09；HAP、CAP 這些較長的先換
-    ['T1RF', 'type (?:1|I) respiratory failure|type (?:1|I) RF'], ['T2RF', 'type (?:2|II) respiratory failure|type (?:2|II) RF'],
-    ['T3RF', 'type (?:3|III) respiratory failure|type (?:3|III) RF'], ['T4RF', 'type (?:4|IV) respiratory failure|type (?:4|IV) RF'],
-    ['ETT', 'endotracheal tube'], ['HFNC', 'high[- ]flow nasal cannula'], ['NIPPV', 'non-?invasive positive pressure ventilation'],
-    ['CKD', 'chronic kidney disease'], ['ESRD', 'end[- ]stage renal disease'], ['ESKD', 'end[- ]stage kidney disease'], ['AKI', 'acute kidney injury'],
-    ['CRRT', 'continuous renal replacement therapy'], ['CVVH', 'continuous veno-?venous hemofiltration'], ['HD', 'hemodialysis'],
-    ['CAUTI', 'catheter[- ]associated urinary tract infection'], ['UTI', 'urinary tract infection'], ['APN', 'acute pyelonephritis'],
-    ['BPH', 'benign prostatic (?:hyperplasia|hypertrophy)'],
-    ['UGIB', 'upper gastrointestinal (?:bleeding|hemorrhage)|upper GI (?:bleeding|hemorrhage)'], ['LGIB', 'lower gastrointestinal (?:bleeding|hemorrhage)|lower GI (?:bleeding|hemorrhage)'],
-    ['GIB', 'gastrointestinal (?:bleeding|hemorrhage)|GI (?:bleeding|hemorrhage)'], ['GI', 'gastrointestinal'],
-    ['PUD', 'peptic ulcer disease'], ['GERD', 'gastro-?esophageal reflux disease'], ['IBD', 'inflammatory bowel disease'], ['SBO', 'small bowel obstruction'],
-    ['HCC', 'hepatocellular carcinoma'], ['LC', 'liver cirrhosis'], ['HE', 'hepatic encephalopathy'], ['SBP', 'spontaneous bacterial peritonitis'],
-    ['CHB', 'chronic hepatitis B'], ['CHC', 'chronic hepatitis C'], ['HBV', 'hepatitis B virus'], ['HCV', 'hepatitis C virus'],
-    ['EGD', 'esophagogastroduodenoscopy'], ['ERCP', 'endoscopic retrograde cholangiopancreatography'], ['EUS', 'endoscopic ultrasound'],
-    ['PTGBD', 'percutaneous transhepatic gall ?bladder drainage'], ['PTBD', 'percutaneous transhepatic biliary drainage'], ['PTCD', 'percutaneous transhepatic cholangi(?:al|o) drainage'],
-    ['TACE', 'trans-?arterial chemoembolization'], ['RFA', 'radiofrequency ablation'], ['PEG', 'percutaneous endoscopic gastrostomy'], ['NGT', 'nasogastric tube'],
-    ['IAI', 'intra-?abdominal infection'], ['CDI', 'clostridi(?:oides|um) difficile infection'],
-    ['CVA', 'cerebrovascular accident'], ['TIA', 'transient ischemic attack'], ['ICH', 'intracerebral hemorrhage|intracranial hemorrhage'],
-    ['SAH', 'subarachnoid hemorrhage'], ['SDH', 'subdural (?:hemorrhage|hematoma)'], ['EDH', 'epidural hematoma'], ['TBI', 'traumatic brain injury'],
-    ['IICP', 'increased intracranial pressure'], ['GCS', 'glasgow coma scale'], ['PD', "parkinson'?s disease|parkinson disease"],
-    ['MRSA', 'methicillin[- ]resistant staphylococcus aureus'], ['MSSA', 'methicillin[- ](?:sensitive|susceptible) staphylococcus aureus'],
-    ['VRE', 'vancomycin[- ]resistant enterococc(?:us|i)'], ['CRAB', 'carbapenem[- ]resistant acinetobacter baumannii'], ['CRKP', 'carbapenem[- ]resistant klebsiella pneumoniae'],
-    ['CRPA', 'carbapenem[- ]resistant pseudomonas aeruginosa'], ['CRE', 'carbapenem[- ]resistant enterobacter(?:iaceae|ales)'], ['ESBL', 'extended[- ]spectrum beta[- ]lactamase'],
-    ['CRBSI', 'catheter[- ]related blood ?stream infection'], ['CLABSI', 'central line[- ]associated blood ?stream infection'], ['BSI', 'blood ?stream infection'],
-    ['SSTI', 'skin and soft tissue infection'], ['IE', 'infective endocarditis'], ['FUO', 'fever of unknown origin'],
-    ['CMV', 'cytomegalovirus'], ['EBV', 'epstein[- ]barr virus'], ['HIV', 'human immunodeficiency virus'], ['HSV', 'herpes simplex virus'], ['VZV', 'varicella[- ]zoster virus'],
-    ['NTM', 'non-?tuberculous mycobacteri(?:a|um)'], ['TB', 'tuberculosis'], ['DIC', 'disseminated intravascular coagulation'], ['SIRS', 'systemic inflammatory response syndrome'],
-    ['AML', 'acute myeloid leukemia'], ['ALL', 'acute lymphoblastic leukemia'], ['CML', 'chronic myeloid leukemia'], ['CLL', 'chronic lymphocytic leukemia'],
-    ['MDS', 'myelodysplastic syndromes?'], ['MM', 'multiple myeloma'], ['DLBCL', 'diffuse large B[- ]cell lymphoma'], ['NHL', 'non-?hodgkin lymphoma'],
-    ['NSCLC', 'non-small[- ]cell lung (?:cancer|carcinoma)'], ['SCLC', 'small[- ]cell lung (?:cancer|carcinoma)'], ['SCC', 'squamous cell carcinoma'],
-    ['IDA', 'iron deficiency anemia'], ['ITP', 'immune thrombocytopenia|idiopathic thrombocytopenic purpura'], ['TTP', 'thrombotic thrombocytopenic purpura'],
-    ['HLH', 'hemophagocytic lymphohistiocytosis'], ['GVHD', 'graft[- ]versus[- ]host disease'], ['HSCT', 'hematopoietic stem cell transplantation'],
-    ['CCRT', 'concurrent chemoradiotherapy|concurrent chemoradiation(?: therapy)?'], ['RT', 'radiotherapy|radiation therapy'],
-    ['SLE', 'systemic lupus erythematosus'], ['RA', 'rheumatoid arthritis'], ['SIADH', 'syndrome of inappropriate antidiuretic hormone(?: secretion)?'],
-    ['DNR', 'do not resuscitate|do-not-resuscitate'], ['ICU', 'intensive care unit'], ['ED', 'emergency department'],
-    ['CT', 'computed tomography'], ['MRI', 'magnetic resonance imaging'], ['CXR', 'chest x-?ray|chest radiograph(?:y)?'],
-    ['SOB', 'shortness of breath'], ['DOE', 'dyspnea on exertion'], ['N/V', 'nausea (?:and|&) vomiting'], ['ADL', 'activities of daily living'],
-    ['RUL', 'right upper lobe'], ['RML', 'right middle lobe'], ['RLL', 'right lower lobe'], ['LUL', 'left upper lobe'], ['LLL', 'left lower lobe'],
-    ['s/p', 'status post'],
-    /* 使用者 2026-12-09 第二批，加上同類的 */
-    // 血管：「middle cerebral artery」「middle cerebral a.」→ MCA
-    ...[['MCA', 'middle cerebral'], ['ACA', 'anterior cerebral'], ['PCA', 'posterior cerebral'], ['ICA', 'internal carotid'], ['ECA', 'external carotid'], ['CCA', 'common carotid'],
-      ['VA', 'vertebral'], ['BA', 'basilar'], ['PICA', 'posterior inferior cerebellar'], ['AICA', 'anterior inferior cerebellar'], ['SCA', 'superior cerebellar'],
-      ['AComA', 'anterior communicating'], ['PComA', 'posterior communicating'], ['RCA', 'right coronary'], ['LMCA', 'left main coronary'],
-      ['SMA', 'superior mesenteric'], ['IMA', 'inferior mesenteric'], ['SFA', 'superficial femoral'], ['CFA', 'common femoral']]
-      .map(([ab, w]) => [ab, `${w} (?:artery|arteries|a\\.)`]),
-    ['LAD', 'left anterior descending(?: (?:artery|a\\.))?'], ['LCX', 'left circumflex(?: (?:artery|a\\.))?'], ['PDA', 'posterior descending (?:artery|a\\.)'],
-    ['IJV', 'internal jugular vein'], ['SVC', 'superior vena cava'], ['IVC', 'inferior vena cava'], ['PVT', 'portal vein thrombosis'],
-    // 菌名：全名與檢驗帳本的「K. pneumoniae」寫法都換；有抗藥性的長詞組先換（CRKP）
-    ['CRKP', 'carbapenem[- ]resistant (?:klebsiella pneumoniae|K\\. ?pneumoniae|Kp)'], ['CRPA', 'carbapenem[- ]resistant (?:pseudomonas aeruginosa|P\\. ?aeruginosa|PsA)'],
-    ['CRAB', 'carbapenem[- ]resistant (?:acinetobacter baumannii|A\\. ?baumannii)(?: complex)?'], ['CR', 'carbapenem[- ]resistant'],
-    ['ECC', 'enterobacter cloacae complex|E\\. ?cloacae complex'], ['BCC', 'burkholderia cepacia complex|B\\. ?cepacia complex'],
-    ['MAC', 'mycobacterium avium(?:[- ]intracellulare)? complex|M\\. ?avium complex'], ['MTBC', 'mycobacterium tuberculosis complex|M\\. ?tuberculosis complex'],
-    ['Kp', 'klebsiella pneumoniae|K\\. ?pneumoniae'], ['PsA', 'pseudomonas aeruginosa|P\\. ?aeruginosa'], ['AB', 'acinetobacter baumannii(?: complex)?|A\\. ?baumannii(?: complex)?'],
-    ['CoNS', 'coagulase[- ]negative staphylococc(?:i|us)'], ['WT', 'wild[- ]type'],
-    ['B/C', 'blood cultures?'], ['U/C', 'urine cultures?'], ['Sp/C', 'sputum cultures?'], ['CSF/C', 'CSF cultures?|cerebrospinal fluid cultures?'],
-    // 給藥
-    ['pIF', 'prolonged infusion'], ['cIF', 'continuous infusion'], ['ChTx', 'chemotherapy'],
-    ['DAPT', 'dual antiplatelet therapy'], ['SAPT', 'single antiplatelet therapy'], ['DOAC', 'direct oral anticoagulants?'],
-    ['NOAC', 'novel oral anticoagulants?|non-vitamin K (?:antagonist )?oral anticoagulants?'], ['LMWH', 'low[- ]molecular[- ]weight heparin'], ['UFH', 'unfractionated heparin'],
-    // 心臟
-    ['HFrEF', 'heart failure with reduced EF'], ['HFmrEF', 'heart failure with mildly reduced EF'], ['HFpEF', 'heart failure with preserved EF'],
-    ['HFimEF', 'heart failure with improved (?:ejection fraction|EF)'], ['PAF', 'paroxysmal atrial fibrillation'], ['MS', 'mitral (?:valve )?stenosis'],
-    ['LVH', 'left ventricular hypertrophy'], ['PAH', 'pulmonary arterial hypertension'], ['TAVI', 'transcatheter aortic valve (?:implantation|replacement)'],
-    ['ASD', 'atrial septal defect'], ['VSD', 'ventricular septal defect'], ['PFO', 'patent foramen ovale'],
-    ['DES', 'drug[- ]eluting stents?'], ['BMS', 'bare[- ]metal stents?'], ['DCB', 'drug[- ]coated balloons?'], ['POBA', 'plain old balloon angioplasty'],
-    ['CPCR', 'cardiopulmonary cerebral resuscitation'],
-    ['VA-ECMO', 'veno-?arterial (?:extracorporeal membrane oxygenation|ECMO)|VA ECMO'], ['VV-ECMO', 'veno-?venous (?:extracorporeal membrane oxygenation|ECMO)|VV ECMO'],
-    ['ECMO', 'extracorporeal membrane oxygenation'], ['HoTN', 'hypotension'],
-    // 神經
-    ['EVT', 'endovascular thrombectomy'], ['IVT', 'intravenous thrombolysis'], ['AIS', 'acute ischemic stroke'], ['LVO', 'large vessel occlusion'],
-    ['NIHSS', 'national institutes? of health stroke scale'], ['mRS', 'modified rankin scale'], ['H&Y', 'hoehn (?:and|&) yahr'],
-    ['SE', 'status epilepticus'], ['MG', 'myasthenia gravis'], ['ALS', 'amyotrophic lateral sclerosis'], ['NPH', 'normal pressure hydrocephalus'],
-    ['PRES', 'posterior reversible encephalopathy syndrome'], ['HIVD', 'herniated intervertebral discs?|herniation of intervertebral discs?'],
-    ['LSS', 'lumbar spinal stenosis'], ['SCI', 'spinal cord injury'], ['OA', 'osteoarthritis'], ['fx', 'fractures?'],
-    // 消化、腫瘤、其他
-    ['AGE', 'acute gastroenteritis'], ['GU', 'gastric ulcers?'], ['DU', 'duodenal ulcers?'], ['CBD', 'common bile duct'],
-    ['CRC', 'colorectal (?:cancer|carcinoma)'], ['NPC', 'nasopharyngeal carcinoma'], ['HNC', 'head and neck cancer'], ['FN', 'febrile neutropenia'],
-    ['ECOG', 'eastern cooperative oncology group'], ['CVC', 'central venous catheters?'], ['PICC', 'peripherally inserted central (?:venous )?catheters?'],
-    ['BAL', 'bronchoalveolar lavage'], ['MV', 'mechanical ventilation'], ['NF', 'necrotizing fasciitis'], ['f/u', 'follow[- ]up'],
-  ];
-  // 詞組裡的空白、連字號都可以是任何空白或連字號；每個別名各自一條規則，最長的先換
-  // 字元集 [...] 裡的不動；「-?」「 ?」是可有可無
-  const loose = (a) => {
-    let out = '', inSet = false;
-    for (let i = 0; i < a.length; i++) {
-      const c = a[i];
-      if (c === '[' ) inSet = true; else if (c === ']') inSet = false;
-      if (!inSet && (c === ' ' || c === '-')) { if (a[i + 1] === '?') { out += '[\\s-]*'; i++; } else out += '[\\s-]+'; continue; }
-      out += c;
-    }
-    return out;
-  };
-  // 只切最外層的「|」（括號裡的是同一個別名的變化）
-  const topAlts = (s) => { const out = ['']; let depth = 0; for (const c of s) { if (c === '(') depth++; else if (c === ')') depth--; if (c === '|' && !depth) out.push(''); else out[out.length - 1] += c; } return out; };
-  const ABBR_RE = ABBR.flatMap(([ab, alts]) => topAlts(alts).map((a) => ({ ab, len: a.length, re: new RegExp(`(?<![A-Za-z])(?:${loose(a)})(?![A-Za-z])`, 'gi') })))
-    .sort((a, b) => b.len - a.len);
-  function abbreviate(text) {
-    let t = String(text || '');
-    for (const { ab, re } of ABBR_RE) t = t.replace(re, ab);
-    // 「T2DM (T2DM)」「(HAP) HAP」這種原本就附縮寫的，只留一個
-    return t.replace(/\b([A-Za-z][\w/]{1,6})\s*\(\s*\1\s*\)/g, '$1');
-  }
-
-  /* ---------- 影像的短名稱（使用者 2026-12-09）：X 光寫 CXR、KUB，CT 這類寫 CT-Abdomen、CT-Brain ---------- */
-  const REGION = [
-    ['Brain', /brain|\bhead\b|skull|cranial|\bIAC\b/i], ['C-spine', /C-?spine|cervical\s+spine/i], ['T-spine', /T-?spine|thoracic\s+spine/i],
-    ['L-spine', /L-?spine|LS-?spine|lumbar/i], ['Spine', /\bspine\b|spinal/i], ['Neck', /\bneck\b|larynx|pharynx/i], ['Sinus', /sinus|\bPNS\b/i],
-    ['Orbit', /orbit/i], ['Face', /facial|\bface\b|mandible|nasal\s+bone|maxill/i], ['Coronary', /coronary/i], ['Aorta', /aorta|aortic/i],
-    ['Chest', /chest|thorax|thoracic|\blung|\bCXR\b/i], ['Abdomen', /abdomen|abdominal|\babd\b|\bKUB\b/i],
-    ['Liver', /liver|hepat/i], ['Pancreas', /pancrea/i], ['Kidney', /kidney|renal/i], ['Pelvis', /pelvis|pelvic/i],
-    ['Hip', /\bhip/i], ['Knee', /knee/i], ['Shoulder', /shoulder/i], ['Elbow', /elbow/i], ['Wrist', /wrist/i], ['Hand', /\bhand|finger/i],
-    ['Ankle', /ankle/i], ['Foot', /\bfoot|\bfeet|\btoe/i], ['Femur', /femur|thigh/i], ['Leg', /tibia|fibula|\bleg\b/i], ['Arm', /humerus|forearm|\barm\b/i],
-    ['Thyroid', /thyroid/i], ['Breast', /breast/i], ['Scrotum', /scrot|testi/i], ['Carotid', /carotid/i], ['Heart', /heart|cardiac/i], ['Extremity', /extremit|limb/i],
-  ];
-  const LIMB = new Set(['Hip', 'Knee', 'Shoulder', 'Elbow', 'Wrist', 'Hand', 'Ankle', 'Foot', 'Femur', 'Leg', 'Arm', 'Extremity']);
-  /** 報告標題 → { name, xray, kind }。xray 為真的是一般 X 光（交班單每種只留最近 3 次）；
-   *  kind 是交班單的分類段落：CXR、KUB、X-ray、CT、MRI、Sono、Echo、Image（使用者 2026-12-09：影像要分類） */
-  const IMG_KIND = { CT: 'CT', CTA: 'CT', MRI: 'MRI', MRA: 'MRI', Sono: 'Sono', Echo: 'Echo', TEE: 'Echo' };
-  function imgName(title) {
-    const r = imgName0(title);
-    return { ...r, kind: r.xray ? (r.name === 'CXR' || r.name === 'KUB' ? r.name : 'X-ray') : IMG_KIND[r.mod] || 'Image', mod: undefined };
-  }
-  function imgName0(title) {
-    const t = String(title || '').replace(/\s+/g, ' ').trim();
-    const mod = /\bPET\b/i.test(t) ? 'PET'
-      : /\bCTA\b|\bCT\s*angio/i.test(t) ? 'CTA'
-        : /\bCT\b|computed\s+tomograph/i.test(t) ? 'CT'
-          : /\bMRA\b/i.test(t) ? 'MRA'
-            : /\bMRI?\b|magnetic\s+resonance/i.test(t) ? 'MRI'
-              : /\bTEE\b|trans-?esophageal\s+echo/i.test(t) ? 'TEE'
-                : /echocardiog|\becho\b/i.test(t) ? 'Echo'
-                  : /sono|ultraso|doppler|\bUS\b/i.test(t) ? 'Sono'
-                    : /scan|scintig|SPECT|nuclear|angiog|emboli[sz]ation|fluoro|esophagogram|barium|\bUGI\b|cholangiog|venogra|series|study|guided|drainage|biopsy|\bDSA\b|mammogra|densitometry|\bBMD\b/i.test(t) ? ''
-                      : 'XR';
-    if (mod === '') return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: false, mod };
-    if (mod === 'PET' || mod === 'Echo' || mod === 'TEE') return { name: mod, xray: false, mod };
-    let regs = REGION.filter(([, re]) => re.test(t)).map(([r]) => r);
-    if (regs.includes('Abdomen')) regs = regs.filter((r) => !['Liver', 'Pancreas', 'Kidney', 'Pelvis'].includes(r)); // CT abdomen 本來就含骨盆
-    if (regs.some((r) => /^[CTL]-spine$/.test(r))) regs = regs.filter((r) => r !== 'Spine');
-    if (regs.includes('Chest') && !/chest|thorax|\blung|\bCXR\b/i.test(t)) regs = regs.filter((r) => r !== 'Chest'); // 只有「thoracic spine」
-    regs = regs.slice(0, 2);
-    const side = /\b(?:bil(?:ateral)?|both)\b/i.test(t) ? 'Bil ' : /\b(?:rt|right|R't)\b/i.test(t) ? 'Rt ' : /\b(?:lt|left|L't)\b/i.test(t) ? 'Lt ' : '';
-    const reg = regs.map((r) => (LIMB.has(r) ? side + r : r)).join('/');
-    if (mod === 'XR') {
-      if (!reg) return { name: t.length > 40 ? t.slice(0, 39) + '…' : t, xray: true };
-      if (reg === 'Chest') return { name: 'CXR', xray: true };
-      if (reg === 'Abdomen') return { name: 'KUB', xray: true };
-      if (/^[CTL]-spine$|^Spine$/.test(reg)) return { name: reg, xray: true };
-      return { name: 'XR-' + reg, xray: true };
-    }
-    return { name: reg ? `${mod}-${reg}` : mod, xray: false, mod };
-  }
-
-  /* ---------- 對齊的小表格（Abx、Meds） ---------- */
-  function align(rows) {
-    const n = Math.max(0, ...rows.map((r) => r.length));
-    const w = [];
-    for (let k = 0; k < n - 1; k++) w[k] = Math.max(...rows.map((r) => dw(r[k] || '')));
-    return rows.map((r) => r.map((c, k) => (k < r.length - 1 ? pad(c || '', w[k]) : String(c || ''))).join(' ').replace(/\s+$/, '')).join('\n');
-  }
-
-  /* ---------- ChatGPT ---------- */
-  function hash(s) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-    return h.toString(36) + s.length.toString(36);
-  }
-  /** 去識別：病歷號、身分證字號、病人姓名 */
-  function deidentify(text, names) {
-    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>');
-    for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
-    return t;
-  }
-  const PROMPT_HEAD = `把下面每位病人的住院經過改寫成交班單用的 timeline。規則：
-1. 每位病人先照抄「### 代號」那一行，下面一個事件一行，格式「- MM/DD 事件」，由舊到新排。
-2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
-3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
-4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
-5. 只輸出 timeline，不要前言、結語或其他說明。`;
-  function prompt(items) {
-    return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
-  }
-  /** ChatGPT 的回覆：依「### 代號」切開，回傳 { 代號: timeline 文字 } */
-  function parseReply(text) {
-    const out = {};
-    let key = null;
-    for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
-      const m = raw.match(/^\s*#{2,4}\s*(P\d{2,3})\b/);
-      if (m) { key = m[1]; out[key] = []; continue; }
-      if (key && raw.trim()) out[key].push(raw.trim().replace(/^[*•]\s+/, '- '));
-    }
-    for (const k of Object.keys(out)) out[k] = out[k].filter((l) => /^-\s/.test(l)).join('\n');
-    return out;
-  }
-  /** ChatGPT 給的 timeline 文字 → 事件（給 mergeEntries 用） */
-  function entriesFromCourse(text, now) {
-    const out = [];
-    for (const l of String(text || '').split('\n')) {
-      const m = l.match(/^\s*-\s*(\?\?\/\?\?|\S+)\s+(.*)$/);
-      if (!m) continue;
-      const h = headDate(m[1] + ' x');
-      out.push(h ? { ms: msOf(h.mo, h.d, now), md: mdText(h), text: m[2].trim() } : { ms: -Infinity, md: '??/??', text: m[2].trim() });
-    }
-    return out;
-  }
-
-  /* ---------- 輸出成可貼進 Google Sheet 的 TSV ---------- */
-  const tsvCell = (s) => { const t = String(s == null ? '' : s).replace(/\r/g, '').replace(/\t/g, '    ').replace(/\s+$/, ''); return /["\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
-  const tsv = (rows) => rows.map((r) => r.map(tsvCell).join('\t')).join('\n');
-
-  /* ---------- 同一份內容的 HTML：用 Google Sheet 自己的剪貼簿格式 ---------- */
-  // 一般 Ctrl+V 貼上就帶格式：靠上、自動換行、字小一點，表格欄（Abx、Lab、Meds）用等寬字型才對得齊。
-  // 2026-12-06 在 Google Sheet 試過：要有 <google-sheets-html-origin> 才會保留連續空白，
-  // 儲存格裡的換行要寫成真正的換行字元（只寫 <br> 會被吃掉）。
-  const SHEET_FONT = 'Arial', SHEET_MONO = 'Roboto Mono';
-  function sheetHtml(rows, opt = {}) {
-    const { size = 8, mono = [5, 6, 7] } = opt;
-    const esc = (s) => String(s == null ? '' : s).replace(/\r/g, '').replace(/\s+$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const td = (s, k) => `<td style="vertical-align:top;font-family:${mono.includes(k) ? SHEET_MONO : SHEET_FONT};font-size:${size}pt;wrap-strategy:4;white-space:normal;word-wrap:break-word;">${esc(s)}</td>`;
-    return '<google-sheets-html-origin><style type="text/css"><!--td {border: 1px solid #cccccc;overflow: hidden;padding: 2px 3px 2px 3px;vertical-align: top;}br {mso-data-placement:same-cell;}--></style>'
-      + `<table xmlns="http://www.w3.org/1999/xhtml" cellspacing="0" cellpadding="0" dir="ltr" border="1" style="table-layout:fixed;font-size:${size}pt;font-family:${SHEET_FONT};width:0px;border-collapse:collapse;border:none" data-sheets-root="1"><tbody>`
-      + rows.map((r) => '<tr>' + r.map(td).join('') + '</tr>').join('') + '</tbody></table>';
-  }
-
-  // ---- 含糖點滴與靜脈營養的熱量 ----
-  // 糖與胺基酸都用 4 kcal/g，跟 Bfluid 仿單的 420 kcal/1000 mL（Glucose 7.5%＋Amino acid 3%）一致；脂肪乳劑 10% 1.1、20% 2.0 kcal/mL。
-  // 濃度從學名（「Amino Acid 3%, Glucose 7.5%」「Dextrose 50%」）、藥名（D5W、G10W、Vitagen 50%）或下表的品名取得。
-  // 台大五號：Taiwan FDA 許可證每 mL 含 dextrose anhydrous 100 mg（10%）；台大一號、二號分別是 3.8%、3.3%。
-  const KCAL_G = 4;
-  const KNOWN_GLU = [[/taita\s*no\.?\s*5\b|台大?\s*5|台大五號/i, 10], [/taita\s*no\.?\s*1\b|台大?\s*1\b|台大一號/i, 3.8], [/taita\s*no\.?\s*2\b|台大?\s*2\b|台大二號/i, 3.3]];
-  const PER_DAY = (f) => {
-    const s = String(f || '').toUpperCase().replace(/\s+/g, '');
-    if (/^(?:QD|DAILY|QAM|QPM|HS|QN)$/.test(s)) return 1;
-    if (/^(?:BID|Q12H)$/.test(s)) return 2;
-    if (/^(?:TID|Q8H)$/.test(s)) return 3;
-    if (/^(?:QID|Q6H)$/.test(s)) return 4;
-    if (/^QOD$/.test(s)) return 0.5;
-    const h = s.match(/^Q(\d{1,2})H$/); if (h && +h[1] > 0) return 24 / +h[1];
-    return null;
-  };
-  const pct = (s, re) => { const m = String(s || '').match(re); return m ? parseFloat(m[1]) : 0; };
-  function fluidKcal(m) {
-    const name = String(m.name || ''), gen = String(m.generic || '');
-    const mlOf = (s) => { const x = String(s || '').match(/([\d.]+)\s*(?:mL|ml|cc)\b/); return x ? parseFloat(x[1]) : 0; };
-    let ml = mlOf(m.dose);
-    if (!ml) { const n = String(m.dose || '').match(/^\s*([\d.]+)\s*(?:bag|btl|bot|瓶|袋)/i); const v = mlOf((name.match(/[\d.]+\s*mL\s*\/\s*(?:bag|btl|bot)/i) || [])[0]); if (n && v) ml = parseFloat(n[1]) * v; }
-    const per = PER_DAY(m.freq);
-    // 三合一袋（Kabiven、Olimel…）學名的濃度是各腔室的，不能直接相加；沒有可靠的總熱量就不寫
-    if (!ml || !per || /kabiven|olimel|nutriflex|clinimix|omegaflex/i.test(name)) return null;
-    let glu = pct(gen, /(?:glucose|dextrose)[^,;%]*?([\d.]+)\s*%/i)
-      || pct(name, /^\s*(?:\([^)]*\)\s*)?[DG](\d{1,2}(?:\.\d)?)\s*(?:W|S|NS|\/|\s|$)/i)
-      || ((/glucose|dextrose/i.test(gen) || /vitagen|dextrose|glucose/i.test(name)) && pct(name, /([\d.]+)\s*%/));
-    if (!glu) { const k = KNOWN_GLU.find(([re]) => re.test(name)); if (k) glu = k[1]; }
-    const aa = pct(gen, /amino\s*acids?[^,;%]*?([\d.]+)\s*%/i);
-    const fat = pct(gen, /(?:soybean|fish|olive|lipid|fat|triglycerides?)[^,;%]*?(10|20|30)\s*%/i);
-    const perMl = (glu + aa) / 100 * KCAL_G + ({ 10: 1.1, 20: 2, 30: 3 }[fat] || 0);
-    return perMl ? Math.round(ml * per * perMl / 10) * 10 : null;
-  }
-
-  /* ---------- Meds 分類：ATC 第一碼（使用者 2026-12-09） ---------- */
-  const ATC_GROUP = [['A', '腸胃與代謝'], ['B', '血液'], ['C', '心血管'], ['H', '荷爾蒙'], ['J', '抗感染'], ['L', '抗腫瘤與免疫'], ['N', '神經'], ['R', '呼吸'],
-    ['M', '肌肉骨骼'], ['G', '泌尿生殖'], ['D', '皮膚'], ['S', '眼耳'], ['P', '抗寄生蟲'], ['V', '其他']];
-  // items：{ atc: [ATC 碼], start: ms, ... } → [{ name, items }]，分類照上表的順序，類內照開始時間（早的在前）
-  function medGroups(items) {
-    const keyOf = (x) => { const c = String((x.atc || [])[0] || '').trim().charAt(0).toUpperCase(); return ATC_GROUP.some(([k]) => k === c) ? c : 'V'; };
-    const t = (x) => (Number.isFinite(x.start) ? x.start : Infinity);
-    return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
-  }
-
-  return { medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal };
-})();
-if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
-
 // ---- src/workspace/handoff.js ----
 // 病房清單（OpenWard.aspx）的「全病房交班單」：勾好的病人（沒勾就全部）逐一讀 HIS，整理成格式統一的交班單，
 // 複製成 Google Sheet 可以直接貼上的表格（每位一列、A–H 八欄）。只讀資料，不寫病歷。
@@ -7031,30 +7101,9 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
   const isVaso = (m) => !/^(?:PO|SL|IH|TOP|EXT)/i.test(m.route || '') && (VASO.test(`${m.name} ${m.generic}`) || m.atc.some((c) => /^C01C[AE]|^H01BA0[14]/.test(c)));
   // 藥歷的「抗生素」分類也有 Plaquenil、Salazine 這類風濕免疫用藥（his.js 已先排除）；給藥紀錄有 ATC 時再排除 P01B（抗瘧藥）
   const notAbx = (a, today) => /plaquenil|hydroxychloroquine|salazine|sulfasalazine|salazopyrin/i.test(`${a.name} ${a.generic}`) || today.some((m) => m.name.toLowerCase().includes(a.name.toLowerCase()) && m.atc.length && m.atc.every((c) => /^P01B/.test(c)));
-  const abxDose = (s) => String(s || '').replace(/\s+(?:keep\b|in\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').trim();
-  // 給藥紀錄的藥名「DOSIN 10 mg/tab」「(管4) Limadol Inj 50 mg/1 mL 2 mL/amp」→ 去掉規格
-  const medName = (s) => String(s || '').replace(/^\s*\((?:管\s*\d*|PPN|TPN)\)\s*/i, '').replace(/^[\d.]+\s+(?=[A-Za-z])/, '').replace(/\s+\d[\d.,]*\s*(?:mg|mcg|µg|g|mL|ml|L|IU|U|%|mEq|mmol|unit)\b.*$/i, '').trim();
+  // 藥名去規格、含糖點滴與靜脈營養的認法與寫法：和病程頁的帶入共用（handoff-core.js）
+  const { medName, isNutri } = C;
   // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
-  // 含糖點滴與靜脈營養（使用者 2026-12-09：Nutrition 除了膳食醫令，也列 D5W、Taita No.5、Bfluid (PPN)、TPN 這類）。
-  // 認法：名稱開頭（D5W、G5W、Taita、Bfluid、(PPN)、(TPN)、Kabiven…）、學名含 Glucose／Dextrose、或 ATC B05BA（靜脈營養）／B05BB02（含醣電解質液）。
-  // PRN、STAT、ONCE（低血糖打的 D50 這類）與口服不算
-  const NUTRI_NAME = /^\s*(?:\((?:PPN|TPN)\)|D\d{1,2}(?:W|S|NS|\/|\s)|G\d{1,2}W\b|dextrose|glucose|taita|b-?fluid|kabiven|smof|olimel|clinimix|nutriflex|aminoplasmal|lipofundin|intralipid|omegaven)/i;
-  // 洗腎室的「AS ORDER」Vitagen 20 mL 也不算
-  const isNutri = (m) => !/PRN|STAT|^ST$|ONCE|AS\s*ORDER/i.test(m.freq || '') && !/^(?:PO|SL|TOP|EXT|IH|NG)/i.test(m.route || '')
-    && (NUTRI_NAME.test(m.name) || /glucose|dextrose/i.test(m.generic || '') || (m.atc || []).some((c) => /^B05BA|^B05BB02/.test(c)));
-  // 「(PPN) Bfluid 1000 mL/bag」→「Bfluid (PPN) 1000 mL QD ≈420 kcal/d」；濃度在品名裡的保留（Vitagen 50%），流速不寫（使用者 2026-12-09）
-  const nutriName = (s) => String(s || '').replace(/^\s*\((?:PPN|TPN)\)\s*/i, '').replace(/^[^\x00-\x7F]+\s*/, '')
-    .replace(/\s+[\d.]+\s*(?:mL|ml|L)\s*\/\s*\S+.*$/, '').replace(/\s*\([^)]*\)\s*$/, '').replace(/\bInj(?:ection)?\.?\s*/i, '').replace(/\s+/g, ' ').trim();
-  const nutriLines = (list) => {
-    const kc = list.map((m) => C.fluidKcal(m));
-    const lines = list.map((m, i) => {
-      const tag = (String(m.name).match(/^\s*\((PPN|TPN)\)/i) || [])[1];
-      return [nutriName(m.name) || medName(m.name) || m.name, tag && `(${tag.toUpperCase()})`, m.dose, m.freq, kc[i] && `≈${kc[i]} kcal/d`].filter(Boolean).join(' ');
-    });
-    const known = kc.filter(Boolean);
-    if (known.length > 1) lines.push(`IV ≈${known.reduce((a, b) => a + b, 0)} kcal/d`);
-    return lines;
-  };
   const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
 
   function noteBlob(d, n) {
@@ -7156,7 +7205,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       sec('O2', [lastO2 && `${md(lastO2.t)} ${o2Text(lastO2.o2)}`, fromNote('o2')].filter(Boolean).join('\n')),
       sec('Cir', [...vaso.map((m) => `${medName(m.name)} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ').trim()), fromNote('cir')].filter(Boolean).join('\n')),
       sec('Tube', tubes.join('\n') || (d.tubes.err ? '' : '-')),
-      sec('Nutrition', [...(d.diet.v || []), ...nutriLines(today.filter(isNutri)), fromNote('nutrition')].filter(Boolean).join('\n')),
+      sec('Nutrition', [...C.nutritionLines(d.diet.v, today), fromNote('nutrition')].filter(Boolean).join('\n')),
       ...imgSecs,
       // [Code/Key person] 只有幾行：到第一個空行為止，後面接著寫的計畫不帶進來
       ...(bk.exam || []), ...(bk.code || []).map((s) => s.split(/\n[ \t]*\n/)[0].split('\n').slice(0, 6).join('\n')),
@@ -7174,7 +7223,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
       return line ? line.slice(line.indexOf('|')).trim() : '';
     };
     const abxAll = (d.abx.v || []).filter((a) => (a.end == null || !fin(d.admMs) || a.end >= d.admMs - 2 * DAY) && !notAbx(a, today)).sort((a, b) => a.start - b.start);
-    const abxRow = (a) => [a.name, abxDose(a.dose), a.end != null ? `${md(a.start)}-${md(a.end)}` : `${md(a.start)}- D${dayNo(a.start, now)}`, memo(a)];
+    const abxRow = (a) => [a.name, a.dose, a.end != null ? `${md(a.start)}-${md(a.end)}` : `${md(a.start)}- D${dayNo(a.start, now)}`, memo(a)];
     const live = abxAll.filter((a) => a.end == null), ended = abxAll.filter((a) => a.end != null);
     const abxText = [live.length ? C.align(live.map(abxRow)) : '', ended.length ? C.align(ended.map(abxRow)) : ''].filter(Boolean).join('\n---\n');
     // 急診可能待好幾天才住進來：入院前 7 天內的病原算這次住院（和檢驗帳本同一個規則）

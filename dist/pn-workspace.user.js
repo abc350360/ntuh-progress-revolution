@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.14
+// @version      0.9.15
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -4866,8 +4866,8 @@ const PNW_HANDOFF_CORE = (() => {
         // 「Tazocin (10/16-10/17) → Brosym (…) due to diarrhea」：箭頭後面的理由是下一個藥的
         const arrow = rest.search(/→|->|>|＞|換|改|\b(?:shift|switch|chang)\w*\s+to\b/i);
         let why = w && (arrow < 0 || w.index < arrow) ? rest.slice(w.index) : '';
-        // 「Tazocin(Supecef意識差)」：藥名後面括號裡的話（有字、不是日期）
-        if (!why) { const par = rest.match(/^\(([^)]{2,60})\)/); if (par && /[A-Za-z\u4e00-\u9fff]{2}/.test(par[1])) why = par[1]; }
+        // 「Tazocin(Supecef意識差)」：藥名後面括號裡的話（要有中文或理由字眼；HIS 帶進來的「(based on piperacillin content)」不算）
+        if (!why) { const par = rest.match(/^\(([^)]{2,60})\)/); if (par && (/[\u4e00-\u9fff]/.test(par[1]) || REASON.test(par[1]))) why = par[1]; }
         why = tidyWhy(why);
         if (!why) continue;
         if (dm) return why;
@@ -4878,6 +4878,7 @@ const PNW_HANDOFF_CORE = (() => {
   }
   // opt.texts：assessment、筆記、入摘這些另外要翻的文字（照優先順序）；opt.start：HIS 上這段療程的開始時間；
   // opt.latest：false 表示同一個藥後來還有一段療程（沒寫日期的清單行不給它）
+  // opt.course：筆記的 Course／Timeline（最後一步才翻，行首日期要落在 opt.start～opt.end 裡）
   function abxReason(abxText, body, keys, opt = {}) {
     const ks = (keys || []).filter((k) => k && k.length >= 4).map((k) => k.toLowerCase());
     if (!ks.length) return '';
@@ -4893,24 +4894,47 @@ const PNW_HANDOFF_CORE = (() => {
     if (line) { const t = tidyWhy(line.slice(line.indexOf('|') + 1)); if (t) return `| ${t}`; }
     // [Abx] 裡沒寫「|」的那行（「Cefuroxime 11/23-12/03 DC」）只是用藥清單，不當理由
     const listed = new Set(String(abxText || '').split('\n').map((l) => l.trim()).filter(Boolean));
-    let hit = '';
     const DATE = /^\s*[-‧•*.]?\s*(\d{1,2}\/\d{1,2}(?:[-–]\d{0,2}\/?\d{0,2})?)\s*:?\s*/;
     // 別段療程的清單行（「Cefepime … 11/25-11/27 emp. … changed to Tazocin …」）也不當這段的理由
     const LISTISH = /^\s*(?:[-‧•*>#.]+|\(?\d{1,2}[.)])?\s*[A-Za-z][\w/-]*[\s:(].{0,40}?(?:\d{1,2}\/\d{1,2}|\b\d{4})\s*[-–~]/;
-    for (const l of String(body || '').split('\n')) {
-      if (l.includes('|') || !has(l) || listed.has(l.trim()) || LISTISH.test(l)) continue;
-      // 行首的日期留著（Course 那種一天一行），句子只取提到這個藥的那句：「;」「。」或句點後接大寫字母處切開
-      const dm = l.match(DATE);
-      const rest = dm ? l.slice(dm[0].length) : l;
-      // 「(1)… (2)…」這種待辦清單一項一項切開；有問號的是待確認事項（「DC Baktar?」），不是理由
-      for (const c of rest.split(/[;；。]\s*|\.\s+(?=[A-Z])|\s*\(\d{1,2}\)\s*/)) {
-        if (!has(c) || !REASON.test(c) || /[?？]/.test(c)) continue;
-        const t = c.replace(/^[\s.\-‧•*>#]+/, '').replace(/\.\s*$/, '').trim();
-        if (!t) continue;
-        const s = tidyWhy((dm ? `${dm[1]} ` : '') + t);
-        if (s) hit = s;
+    // 筆記 Course 的日期要落在這段療程裡（前後各 2 天）：先看這一句裡的日期（「2026/11/13」「10/14 換 …」），沒有再看行首（「1028 UTI …」）
+    const LEAD = /^\s*[-‧•*.>]*\s*(\d{2})(\d{2})(?=[\s:：])/;
+    const ANY = /(?:\b\d{4}\/)?\b(\d{1,2})\/(\d{1,2})\b/g;
+    const now = opt.now != null ? opt.now : (+new Date());
+    const dateIn = (t) => {
+      for (const m of String(t).matchAll(ANY)) if (+m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) return [+m[1], +m[2]];
+      const m = String(t).match(LEAD);
+      return m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31 ? [+m[1], +m[2]] : null;
+    };
+    const inCourse = (c, l) => {
+      const md0 = dateIn(c) || dateIn((l.match(/^\s*[-‧•*.>]*\s*\d[\d/]*\s/) || [''])[0]);
+      if (!md0) return opt.latest !== false; // 沒寫日期的只給這個藥最近的那段療程
+      if (opt.start == null) return true;
+      const t = msOf(md0[0], md0[1], now), s0 = new Date(opt.start).setHours(0, 0, 0, 0);
+      return t >= s0 - 2 * DAY && t <= (opt.end != null ? opt.end : now) + 2 * DAY;
+    };
+    const scan = (text, course) => {
+      let hit = '';
+      for (const l of String(text || '').split('\n')) {
+        if (l.includes('|') || !has(l) || listed.has(l.trim()) || LISTISH.test(l)) continue;
+        // 行首的日期留著（Course 那種一天一行），句子只取提到這個藥的那句：「;」「。」或句點後接大寫字母處切開
+        const dm = l.match(DATE);
+        const rest = dm ? l.slice(dm[0].length) : l;
+        // 「(1)… (2)…」這種待辦清單一項一項切開；有問號的是待確認事項（「DC Baktar?」），不是理由
+        for (const c of rest.split(/[;；。]\s*|\.\s+(?=[A-Z])|\s*\(\d{1,2}\)\s*/)) {
+          if (!has(c) || !REASON.test(c) || /[?？]/.test(c)) continue;
+          if (course && !inCourse(c, l)) continue;
+          const t = c.replace(/^[\s.\-‧•*>#]+/, '').replace(/\.\s*$/, '').trim();
+          if (!t) continue;
+          const s = tidyWhy((dm ? `${dm[1]} ` : '') + t);
+          if (s) hit = s;
+        }
       }
-    }
+      return hit;
+    };
+    // 先看最新 note；沒有再翻筆記的 Course（使用者 2026-12-09），取最後一次提到的
+    let hit = scan(body, false);
+    if (!hit) for (const t of opt.course || []) hit = scan(t, true) || hit;
     return hit ? `| ${hit}` : '';
   }
 
@@ -7294,10 +7318,12 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const noteAbx = (bk.abx || []).join('\n');
     // 用／換的理由（使用者 2026-12-09）：先找 assessment、Weekly、筆記、入摘裡的抗生素清單（「Tazocin 11/28- emp. for HAP」），
     // 開始日要對得上；再來是 note [Abx] 的「|」；都沒有就從 note 的計畫與 Course 找提到這個藥的理由句
+    // 筆記的 Course／Timeline／Event／Summary：前面都找不到理由時才翻
+    const abxCourse = notesB.filter((n) => /course|time\s*line|event|summary/i.test(n.title)).map((n) => n.text);
     const abxTexts = [S.content + '\n' + S.ap, F.content, B.brief + '\n' + B.ap, ...notesB.map((n) => n.text), Aview];
     const abxAll = (d.abx.v || []).filter((a) => (a.end == null || !fin(d.admMs) || a.end >= d.admMs - 2 * DAY) && !notAbx(a, today)).sort((a, b) => a.start - b.start);
     const memo = (a) => C.abxReason(noteAbx, L.body, [a.name, (a.generic || '').split(/\s+/)[0]],
-      { texts: abxTexts, start: a.start, now, latest: !abxAll.some((b) => b !== a && b.name === a.name && b.start > a.start) });
+      { texts: abxTexts, course: abxCourse, start: a.start, end: a.end, now, latest: !abxAll.some((b) => b !== a && b.name === a.name && b.start > a.start) });
     const abxRow = (a) => [a.name, a.dose, a.end != null ? `${md(a.start)}-${md(a.end)}` : `${md(a.start)}- D${dayNo(a.start, now)}`, memo(a)];
     const live = abxAll.filter((a) => a.end == null), ended = abxAll.filter((a) => a.end != null);
     const abxText = [live.length ? C.align(live.map(abxRow)) : '', ended.length ? C.align(ended.map(abxRow)) : ''].filter(Boolean).join('\n---\n');

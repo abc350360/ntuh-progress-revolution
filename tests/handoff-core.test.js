@@ -389,11 +389,37 @@ t('Abx 理由：assessment／筆記的抗生素清單（emp./def./for）先抓�
   assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(11, 20), now, texts: ['- Brosym emp for HAP'] }), '| emp for HAP');
   assert.strictEqual(C.abxReason('', 'CVC-related infection (S. capitis) > CVC replacement, Targocid', ['Targocid']), '| CVC-related infection (S. capitis) > CVC replacement, Targocid');
   assert.strictEqual(C.abxReason('', '12/9 Ceftriaxone, shift to Cefepime (12/9-', ['Cefepime']), '| 12/9 Ceftriaxone, shift to Cefepime');
+  // HIS 帶進來的括號說明不是理由
+  assert.strictEqual(C.abxReason('', 'Tazocin 2000 mg IF Q6H 12/08- (based on piperacillin content)\nVemlidy 1 tab PO QDPC 12/03- (tenofovir alafenamide)', ['Tazocin'], { start: at(12, 8), now }), '');
+  assert.strictEqual(C.abxReason('', 'Tazocin 2000 mg IF Q6H 12/08- (based on piperacillin content)\nVemlidy 1 tab PO QDPC 12/03- (tenofovir alafenamide)', ['Vemlidy'], { start: at(12, 3), now }), '');
   // [Abx] 的「|」後面只是劑量說明就不算
   assert.strictEqual(C.abxReason('Tazocin 2000 mg IF Q6H | based on piperacillin content\nVemlidy 1 tab | tenofovir alafenamide', '', ['Tazocin']), '');
   assert.strictEqual(C.abxReason('Tazocin 2000 mg IF Q6H | based on piperacillin content\nVemlidy 1 tab | tenofovir alafenamide', '', ['Vemlidy']), '');
   // 沒寫日期的清單行：藥名要在行首
   assert.strictEqual(C.abxReason('', 'Doxycycline for Mycoplasma Ag +', ['Doxycycline'], { start: at(11, 29), now }), '| for Mycoplasma Ag +');
+});
+
+t('Abx 理由：最後翻筆記的 Course，行首日期要落在這段療程裡', () => {
+  const now = new Date(2026, 11, 9).getTime();
+  const at = (m, d) => new Date(2026, m - 1, d, 10).getTime();
+  const course = ['> 0921 Aspiration pneumonia > Tazocin, HFNC', '> 1028 UTI (E. coli) > Ciprofloxacin → Cephalexin', '> 1110 Recurrent UTI > Cephalexin'].join('\n');
+  const R = (keys, s, e, extra = {}) => C.abxReason('', '', keys, { course: [course], start: s, end: e, now, ...extra });
+  assert.strictEqual(R(['Tazocin'], at(9, 21), at(9, 24)), '| 0921 Aspiration pneumonia > Tazocin, HFNC');
+  // 同一個藥兩段：各拿自己期間的那行
+  assert.strictEqual(R(['Cephalexin'], at(10, 30), at(11, 6)), '| 1028 UTI (E. coli) > Ciprofloxacin → Cephalexin');
+  assert.strictEqual(R(['Cephalexin'], at(11, 10), at(11, 16)), '| 1110 Recurrent UTI > Cephalexin');
+  // 期間外的不拿
+  assert.strictEqual(R(['Tazocin'], at(12, 4), null), '');
+  // 最新 note 有就用 note 的
+  assert.strictEqual(C.abxReason('', '- 12/05 Fever → Tazocin', ['Tazocin'], { course: [course], start: at(12, 5), now }), '| 12/05 Fever → Tazocin');
+  // 句中的日期也要落在療程裡
+  const para = 'After admission on 2026/11/13, ceftriaxone and teicoplanin were given for cellulitis. Rapiacta + anidulafungin (10/14 換 fluconazole)';
+  assert.strictEqual(C.abxReason('', '', ['Targocid', 'Teicoplanin'], { course: [para], start: at(12, 8), now }), '');
+  assert.strictEqual(C.abxReason('', '', ['Targocid', 'Teicoplanin'], { course: [para], start: at(11, 13), end: at(11, 20), now }), '| After admission on 2026/11/13, ceftriaxone and teicoplanin were given for cellulitis');
+  assert.strictEqual(C.abxReason('', '', ['Rapiacta'], { course: [para], start: at(11, 5), end: at(11, 5), now }), '');
+  // 筆記裡沒寫日期的：只給最近那段療程
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { course: ['Tazocin 換 Brosym due to diarrhea'], start: at(10, 17), end: at(10, 24), now, latest: false }), '');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { course: ['Tazocin 換 Brosym due to diarrhea'], start: at(11, 20), now }), '| Tazocin 換 Brosym due to diarrhea');
 });
 
 t('入摘病史：去掉 History taken by 那行與 Present illness 標題', () => {

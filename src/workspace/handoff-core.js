@@ -220,7 +220,9 @@ const PNW_HANDOFF_CORE = (() => {
       if (skip && (/^\s+\S/.test(l) || /^\s*-\s/.test(l))) continue;
       if (!l.trim()) { skip = false; out.push(''); continue; }
       skip = false;
-      if (/^\s*(?:\[?present illness\]?|history of present illness)\s*:?\s*$/i.test(l)) continue;
+      if (/^\s*[[【]?\s*(?:present illness|history of present illness)\s*[\]】]?\s*:?\s*$/i.test(l)) continue;
+      // 「History taken by M6…, revised by Y2…」：醫師姓名不送 ChatGPT
+      if (/^\s*History taken by\b/i.test(l)) continue;
       out.push(l.trim());
     }
     return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -556,9 +558,10 @@ const PNW_HANDOFF_CORE = (() => {
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return h.toString(36) + s.length.toString(36);
   }
-  /** 去識別：病歷號、身分證字號、病人姓名 */
+  /** 去識別：病歷號、身分證字號、病人姓名、病史裡的醫師英文姓名（「Dr. Yao OPD」→「Dr. X OPD」） */
   function deidentify(text, names) {
-    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>');
+    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>')
+      .replace(/\bDr\.?\s+[A-Z][A-Za-z'-]+(?:\s+[A-Z][a-z][A-Za-z'-]*)?/g, 'Dr. X');
     for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
     return t;
   }
@@ -567,7 +570,8 @@ const PNW_HANDOFF_CORE = (() => {
 2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
 3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
 4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
-5. 只輸出 timeline，不要前言、結語或其他說明。`;
+5. 只輸出 timeline，不要前言、結語或其他說明。
+6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。`;
   function prompt(items) {
     return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
   }
@@ -674,6 +678,38 @@ const PNW_HANDOFF_CORE = (() => {
   // diet：飲食醫令的每一行（his.js diet()）；today：今天的給藥紀錄（his.js mar().today）
   const nutritionLines = (diet, today) => [...(diet || []), ...nutriLines((today || []).filter(isNutri))];
 
+  /* ---------- Abx 為什麼用／換（使用者 2026-12-09） ---------- */
+  // 先找 note [Abx] 裡提到這個藥、有「|」的那行，取「|」之後；沒有的話，從 note 其他地方（計畫、Course）
+  // 找提到這個藥、而且有理由字眼（for、due to、escalate、→、改…）的那一句，取最後一次提到的（最新）。
+  // keys：藥名與學名第一個字（4 個字以上），比對不分大小寫
+  const REASON = /\b(?:for|due to|d\/t|because|r\/o|cover(?:age|ing)?|emp(?:iric)?|def(?:initive)?|escalat\w*|de-?escalat\w*|switch\w*|shift\w*|upgrad\w*|downgrad\w*|chang\w*|replac\w*|stop\w*|discontinu\w*|hold|DC)\b|→|->|>|改|換|因|升級|降階|停/i;
+  function abxReason(abxText, body, keys) {
+    const ks = (keys || []).filter((k) => k && k.length >= 4).map((k) => k.toLowerCase());
+    if (!ks.length) return '';
+    const has = (l) => { const s = l.toLowerCase(); return ks.some((k) => s.includes(k)); };
+    const line = String(abxText || '').split('\n').find((l) => has(l) && l.includes('|'));
+    if (line) return line.slice(line.indexOf('|')).trim();
+    // [Abx] 裡沒寫「|」的那行（「Cefuroxime 11/23-12/03 DC」）只是用藥清單，不當理由
+    const listed = new Set(String(abxText || '').split('\n').map((l) => l.trim()).filter(Boolean));
+    let hit = '';
+    const DATE = /^\s*[-‧•*.]?\s*(\d{1,2}\/\d{1,2}(?:[-–]\d{0,2}\/?\d{0,2})?)\s*:?\s*/;
+    for (const l of String(body || '').split('\n')) {
+      if (l.includes('|') || !has(l) || listed.has(l.trim())) continue;
+      // 行首的日期留著（Course 那種一天一行），句子只取提到這個藥的那句：「;」「。」或句點後接大寫字母處切開
+      const dm = l.match(DATE);
+      const rest = dm ? l.slice(dm[0].length) : l;
+      // 「(1)… (2)…」這種待辦清單一項一項切開；有問號的是待確認事項（「DC Baktar?」），不是理由
+      for (const c of rest.split(/[;；。]\s*|\.\s+(?=[A-Z])|\s*\(\d{1,2}\)\s*/)) {
+        if (!has(c) || !REASON.test(c) || /[?？]/.test(c)) continue;
+        const t = c.replace(/^[\s.\-‧•*>#]+/, '').replace(/\.\s*$/, '').trim();
+        if (!t) continue;
+        const s = (dm ? `${dm[1]} ` : '') + t;
+        hit = s.length > 90 ? s.slice(0, 89) + '…' : s;
+      }
+    }
+    return hit ? `| ${hit}` : '';
+  }
+
   /* ---------- Meds 分類：ATC 第一碼（使用者 2026-12-09） ---------- */
   const ATC_GROUP = [['A', '腸胃與代謝'], ['B', '血液'], ['C', '心血管'], ['H', '荷爾蒙'], ['J', '抗感染'], ['L', '抗腫瘤與免疫'], ['N', '神經'], ['R', '呼吸'],
     ['M', '肌肉骨骼'], ['G', '泌尿生殖'], ['D', '皮膚'], ['S', '眼耳'], ['P', '抗寄生蟲'], ['V', '其他']];
@@ -684,6 +720,6 @@ const PNW_HANDOFF_CORE = (() => {
     return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
   }
 
-  return { medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

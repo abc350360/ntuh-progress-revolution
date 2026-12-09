@@ -102,6 +102,7 @@ t('交班單 HTML：Sheet 剪貼簿格式、換行用真的換行字元、表格
 
 t('ChatGPT：去識別、指令、回覆切回各病人', () => {
   assert.strictEqual(C.deidentify('王小明 A123456789 chart 1234567 on 2026/11/12', ['王小明']), '病人 <ID> chart <No> on 2026/11/12');
+  assert.strictEqual(C.deidentify('brought to Family medicine Dr. Yao OPD; seen by Dr Mei-Ling Chen', []), 'brought to Family medicine Dr. X OPD; seen by Dr. X');
   const pr = C.prompt([{ key: 'P01', text: 'After admission...' }]);
   assert.ok(pr.includes('### P01\nAfter admission...'));
   const got = C.parseReply('好的：\n### P01\n- 11/26 CT\n* 11/27 Admitted\n\n### P02\n- ??/?? Fever\n說明文字');
@@ -322,6 +323,32 @@ t('藥歷劑量不寫 keep／流速／稀釋液', () => {
   assert.strictEqual(doseOf('1 g IV Q8H,流速:100mL/時 for 7 days'), '1 g IV Q8H');
   assert.strictEqual(doseOf('500 mg IV QD in NS 100 mL'), '500 mg IV QD');
   assert.strictEqual(doseOf('100 mg PO BID'), '100 mg PO BID');
+});
+
+t('Abx 理由：先用 note [Abx] 的「|」，沒有再從計畫／Course 找理由句', () => {
+  const abx = 'Supecef 2000mg IV Q12H 12/02- D3 | Emp. for cholecystitis\nCefuroxime IV 1500 mg Q8H 11/23-12/03 DC';
+  const body = [
+    '- 11/27 Admitted. Persistent mild fever → Flumarin upgraded to Tazocin. Defervescence.',
+    '- 12/02 Fever last night, Tazocin> Mepem; CRP 35>17',
+    '[Abx]', 'Cefuroxime IV 1500 mg Q8H 11/23-12/03 DC',
+    '#. UTI', '. Cefuroxime 11/23-12/03 completed',
+    '. Keep Tazocin 4.5g q6h',
+  ].join('\n');
+  assert.strictEqual(C.abxReason(abx, body, ['Supecef', 'Cefoperazone']), '| Emp. for cholecystitis');
+  // 最新一次提到、有理由字眼的那一句；同一行用「;」分開的其他句子不帶
+  assert.strictEqual(C.abxReason(abx, body, ['Tazocin', 'Piperacillin']), '| 12/02 Fever last night, Tazocin> Mepem');
+  assert.strictEqual(C.abxReason(abx, body, ['Flumarin', 'Flomoxef']), '| 11/27 Persistent mild fever → Flumarin upgraded to Tazocin');
+  // [Abx] 清單裡沒有「|」的那行、沒有理由字眼的句子都不算
+  assert.strictEqual(C.abxReason(abx, body, ['Cefuroxime', 'Cefuroxime']), '');
+  assert.strictEqual(C.abxReason('', '', ['Abc']), '');
+  // 待辦清單裡帶問號的項目不是理由；同一行的其他項目切開來看
+  assert.strictEqual(C.abxReason('', '12/10 check: (1)BiPAP休3hr? (2)CVC換PICC? (4)DC Baktar? (5)pursue adrenal profile', ['Baktar']), '');
+  assert.strictEqual(C.abxReason('', '1209 Fever, DC brosym for no infection sign', ['Brosym']), '| 1209 Fever, DC brosym for no infection sign');
+});
+
+t('入摘病史：去掉 History taken by 那行與 Present illness 標題', () => {
+  const adm = '病史(Brief History)\nHistory taken by M6甲, revised by Y2乙\n\n【Present illness】\nThis is a 80-year-old male.\nFever since 12/04.\n個人史(Personal History)\nnil';
+  assert.strictEqual(C.hpiOf(adm), 'This is a 80-year-old male.\nFever since 12/04.');
 });
 
 console.log(`${n} tests passed`);

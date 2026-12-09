@@ -84,6 +84,13 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.9.13（2026-12-09）「交班複製」改用全病房交班單的整理（自己的病人）：
+  - **原本：** 「交班複製」只抓每位勾選病人的最新一篇 note，貼給 Codex 照 `Documents/ChatGPT/交班單` 的規則改寫，Abx／Pathogen、Lab、Meds 都是 note 裡的文字，格式、縮寫、字型和全病房交班單不一樣。
+  - **現在：** 「交班複製」和「全病房交班單」是同一套整理與面板（`ward.js` 拿掉，兩個鈕都在 `handoff.js`），只做勾選的病人。Abx／Pathogen、Lab（↑↓）、Meds（ATC 分類）、縮寫、貼進 Sheet 的格式（8pt、等寬字型、★↑↓ 上色）都和全病房一樣，不再經過 Codex。
+  - **自己的病人多的部分：** Course 前面放入院前的 presentation：入摘的病史（`hpiOf()`）一律標「【入院前】」交給 ChatGPT（去識別）濃縮成 1–4 行，放在 timeline 最前面。入院兩週前的事件不略過，最多 40 筆。計畫與入摘的 P 段不截短。
+  - **Abx 理由（兩個鈕都適用）：** 先用 note [Abx] 那一行「|」之後的字；沒寫的話，從 note 的計畫與 Course 找提到這個藥、有理由字眼（for、due to、escalate、→、DC…）的最後一句，連同那行開頭的日期（`abxReason()`）。「(1)… (2)…」待辦清單一項一項切開，有問號的（「DC Baktar?」）不算。
+  - **去識別：** 入摘病史的「History taken by …, revised by …」那行不送；病史裡「Dr. Yao」這種醫師英文姓名換成「Dr. X」。
+  - 驗證：2026-12-09 經 Citrix 在 11D 病房清單注入 `dist/pn-handoff.console.js`，對 5 位（4 位自己的病人加 22-01）唯讀跑 `build(d, { mine: true })` 與全病房版比對：F／G／H 欄完全相同、計畫相同；Course 都轉成等 ChatGPT（入摘病史有送）；ChatGPT 指令裡沒有病人姓名與醫師署名。**沒有實際送 ChatGPT、沒有貼進 Sheet，Tampermonkey 還是 v0.9.12。**
 - v0.9.12（2026-12-09）Lab 高低標記與 [Meds] 分類標題：
   - **參考值跟著值一起排序：** 檢驗整理把報告頁（新的在上）的值照時間重排時，參考值（`STORE_META`）沒有一起搬。只有部分日期有抽的項目（ALP、GGT、ALT、PT/INR、D-dimer、NT-proBNP…）參考值留在舊位置，高低判定拿不到參考值，就退回內建範圍；內建沒有的項目整個不標。22-01 的 ALP 179/167（34-104）、GGT 113/119（9~64）、ALT 100/80（0~41）原本都沒有 ↑。`vendor/lab-summary.user.js` 的 `sortByDate()` 現在連參考值一起搬。
   - **參考值寫法：** `parseRef()` 改成取最前面出現的範圍：hsCRP「<1 (評估感染…)；…Average 0.1~0.3」原本抓到 0.1~0.3，CRP 0.39–0.70 被標高、0.09 被標低，現在以 <1 判斷。年齡條件先拿掉（「成人(< 60 years)：0.8 - 2.4」原本讀成 <60）。也認得「serum: 635-1741」、「-2-+3」、en dash（急重症自行檢驗的「0.36–0.75」）與不斷行連字號（「0.92‑1.68」）。
@@ -192,7 +199,7 @@ node tests/handoff-core.test.js
 - `dist/pn-workspace.user.js`：Tampermonkey userscript。
 - `dist/pn-workspace.console.js`：同一份程式包成 IIFE，開發時直接注入頁面（重複注入時新版會先收掉舊的那份）。
 - `dist/pn-workspace.core.js`：只有資料層，除錯用。
-- `dist/pn-handoff.console.js`：資料層＋全病房交班單，在病房清單頁注入。
+- `dist/pn-handoff.console.js`：資料層＋全病房交班單與交班複製，在病房清單頁注入（會先收掉舊版的兩個鈕）。
 
 `tests/workspace.browser.js` 在載入完成的模擬病程頁執行，檢查整批 Pathogen、分類、舊 Spu/C pending 更新與重複補入。只接受 localhost 的模擬頁，不能在 HIS 執行。若瀏覽器有已安裝的舊版 userscript，先注入當次建置的 console 版，再重播模擬頁的假資料填入程式，避免測到舊版。
 
@@ -203,7 +210,7 @@ node tests/handoff-core.test.js
 - `src/workspace/view.js`、`view.css`：顯示層，放在 shadow DOM 裡，不碰網路也不碰病歷表單。
 - `src/workspace/page.js`：嵌進病程頁、決定插入到哪個欄位、「補進 [Lab]」。
 - `src/workspace/handoff-core.js`：全病房交班單的純函式（段落分類、日期條列、Lab 裁切、ChatGPT 指令與回覆解析、TSV），不碰網路。
-- `src/workspace/handoff.js`：病房清單的「全病房交班單」按鈕與面板。
+- `src/workspace/handoff.js`：病房清單的「全病房交班單」與「交班複製」按鈕與面板（v0.9.13 起交班複製也在這裡，`ward.js` 已拿掉）。
 - `sheets/handoff-color.gs`：交班用 Google Sheet 的 Apps Script，依 ↑↓★ 標記上色。
 - `prototype/`：最初的版面原型與模擬病程頁，都是假資料。
 

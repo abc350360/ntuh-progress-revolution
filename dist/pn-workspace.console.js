@@ -4688,21 +4688,27 @@ const PNW_HANDOFF_CORE = (() => {
 2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
 3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
 4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
-5. 只輸出 timeline，不要前言、結語或其他說明。
+5. 只輸出 timeline，不要前言、結語或其他說明。整份 timeline 放在同一個 \`\`\`text 程式碼區塊裡，代號那行就寫「### P01」，不要加粗或其他 Markdown 格式。
 6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。`;
   function prompt(items) {
     return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
   }
   /** ChatGPT 的回覆：依「### 代號」切開，回傳 { 代號: timeline 文字 } */
+  // ChatGPT 的回覆可能被改過格式（使用者 2026-12-09）：代號加粗成「### **P28**」、
+  // 直接選取畫面文字複製時「###」與「- 」都不見、清單符號變成「•」「1.」。這些都要讀得到
+  const REPLY_HEAD = /^\s*(?:#{1,6}\s*)?[*_]*\s*(P\d{2,3})\s*[*_]*\s*[:：]?\s*$/;
+  const REPLY_DATE = /^(?:\?\?\/\?\?|\d{1,2}\/(?:\d{1,2}|\?\?)|\d{4}\b)/;
   function parseReply(text) {
     const out = {};
     let key = null;
     for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
-      const m = raw.match(/^\s*#{2,4}\s*(P\d{2,3})\b/);
+      const m = raw.match(REPLY_HEAD);
       if (m) { key = m[1]; out[key] = []; continue; }
-      if (key && raw.trim()) out[key].push(raw.trim().replace(/^[*•]\s+/, '- '));
+      if (!key || !raw.trim()) continue;
+      const l = raw.replace(/\*\*|__/g, '').trim().replace(/^(?:[-*•‧·]|\d{1,2}[.)])\s+/, '');
+      if (REPLY_DATE.test(l)) out[key].push('- ' + l);
     }
-    for (const k of Object.keys(out)) out[k] = out[k].filter((l) => /^-\s/.test(l)).join('\n');
+    for (const k of Object.keys(out)) out[k] = out[k].join('\n');
     return out;
   }
   /** ChatGPT 給的 timeline 文字 → 事件（給 mergeEntries 用） */

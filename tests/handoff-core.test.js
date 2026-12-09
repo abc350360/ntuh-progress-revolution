@@ -108,6 +108,9 @@ t('ChatGPT：去識別、指令、回覆切回各病人', () => {
   assert.ok(pr.includes('### P01\nAfter admission...'));
   const got = C.parseReply('好的：\n### P01\n- 11/26 CT\n* 11/27 Admitted\n\n### P02\n- ??/?? Fever\n說明文字');
   assert.deepStrictEqual(got, { P01: '- 11/26 CT\n- 11/27 Admitted', P02: '- ??/?? Fever' });
+  // 代號加粗、程式碼區塊、直接選取畫面文字複製（沒有 ### 與 -）、• 與 1. 清單、行內粗體
+  assert.deepStrictEqual(C.parseReply('```text\n### **P28**\n\n- ??/?? Poor intake for 2 weeks\n- 12/03 **NTUH ER**; Af RVR\n```'), { P28: '- ??/?? Poor intake for 2 weeks\n- 12/03 NTUH ER; Af RVR' });
+  assert.deepStrictEqual(C.parseReply('P03\n??/?? Fever\n12/08 Cefmetazole → Tazocin\nP04:\n• 11/27 Admitted\n1. 11/28–11/30 Tazocin'), { P03: '- ??/?? Fever\n- 12/08 Cefmetazole → Tazocin', P04: '- 11/27 Admitted\n- 11/28–11/30 Tazocin' });
   const es = C.entriesFromCourse(got.P02 + '\n- 11/20 X', now);
   assert.deepStrictEqual(es.map((e) => e.md), ['??/??', '11/20']);
 });

@@ -3753,9 +3753,9 @@ const PNW_HIS = (() => {
           body.append(el.name, el.getAttribute('value') ?? '');
         }
         body.set('__EVENTTARGET', ''); body.set('__EVENTARGUMENT', '');
-        // 從今天往回查：至少 31 天；住院比較久就查到入院日（多抓 2 天），上限 400 天
+        // 從今天往回查：至少 31 天；住院比較久就查到入院日再往前 14 天（入院前的急診留觀），上限 400 天
         const admMs = tsOf(P.adm ? P.adm + ' 00:00' : '');
-        const back = Number.isFinite(admMs) ? Math.ceil((now.getTime() - admMs) / DAY) + 2 : 31;
+        const back = Number.isFinite(admMs) ? Math.ceil((now.getTime() - admMs) / DAY) + 14 : 31;
         body.set(date.name, ymd(now)); body.set(days.name, String(Math.max(31, Math.min(400, back))));
         for (const el of types) body.set(el.name, el.getAttribute('value') ?? 'on');
         const all = d.querySelector('[id$="_ckbPatientTypeAll"]'); if (all) body.set(all.name, all.getAttribute('value') ?? 'on');
@@ -3778,11 +3778,25 @@ const PNW_HIS = (() => {
       const [iStart, iStop, iName, iContent] = ['開始日', '停用日', '藥名', '處方內容'].map((n) => H.indexOf(n));
       if ([iStart, iStop, iName, iContent].some((i) => i < 0)) throw new Error('藥歷欄位格式改變');
       const today = dayStart(now.getTime());
+      // 急診留觀時開的抗生素（藥歷類別「急」）算進這次住院：入院前那段急診一路接到入院日的才算，
+      // 每一筆急診列的停用日不早於目前急診起點的前一天就往前延（使用者 2026-12-09：急診 12/05 開的 Tatumcef 寫成 12/07-）。
+      // 更早另一次急診（中間回家過）不算；門診列不收
+      const rowsAll = [...tb.rows].slice(1).map((tr) => ({ tr, type: txt(tr.cells[0]), s: tsOf(txt(tr.cells[iStart])), st: tsOf(txt(tr.cells[iStop])) }));
+      const admDay = dayStart(tsOf(P.adm ? P.adm + ' 00:00' : ''));
+      let edFrom = admDay;
+      if (Number.isFinite(admDay)) {
+        for (let moved = true; moved;) {
+          moved = false;
+          for (const r of rowsAll) {
+            if (r.type !== '急' || !Number.isFinite(r.s) || dayStart(r.s) >= edFrom) continue;
+            if ((Number.isFinite(r.st) ? dayStart(r.st) : today) >= edFrom - DAY) { edFrom = dayStart(r.s); moved = true; }
+          }
+        }
+      }
       const groups = new Map();
-      for (const tr of [...tb.rows].slice(1)) {
-        if (txt(tr.cells[0]) !== '住') continue;
-        const s = tsOf(txt(tr.cells[iStart])); if (!Number.isFinite(s) || s > today) continue;
-        const st = tsOf(txt(tr.cells[iStop]));
+      for (const { tr, type, s, st } of rowsAll) {
+        if (type !== '住' && !(type === '急' && Number.isFinite(edFrom) && dayStart(s) >= edFrom)) continue;
+        if (!Number.isFinite(s) || s > today) continue;
         const raw = txt(tr.cells[iName]);
         // 藥歷的「抗生素」分類也有風濕免疫、IBD 用的藥（Plaquenil、Salazine），不算抗生素（使用者 2026-12-09）
         if (NOT_ABX.test(raw)) continue;
@@ -3807,8 +3821,9 @@ const PNW_HIS = (() => {
       // 整段都是單次醫囑（例如洗腎病人每次透析開一次 Vancomycin ONCE）就寫最新那筆，後面加「×次數」
       const ONE_TIME = /(?:^|\s)(?:STAT|ONCE|ST|NOW)(?:\s|$)/i;
       // 「2000 mg IV Q8H keep 流速:100mL/時」「… in NS 100 mL」：稀釋與流速不寫（使用者 2026-12-09，工作畫面的帶入與交班單共用）
+      // 「750 mg IF QOD in 無 keep …」的「in 無」、口服藥尾巴的給藥天數「1 cap PO TID 5天」也不寫
       const doseOf = (rx) => rx.replace(/\s*for\s.*$/i, '').replace(/\s*分\s*\d+\s*天.*$/, '')
-        .replace(/[\s,;，、]*(?:\bkeep\b|\bin\s+(?:NS|N\/S|D5W|G5W|Water)\b|流速).*$/i, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        .replace(/[\s,;，、]*(?:\bkeep\b|\bin\s+(?:NS|N\/S|D5W|G5W|Water)\b|\bin\s*無|流速).*$/i, '').replace(/\s+\d+\s*天\s*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
       return courses.map(({ name, os }) => {
         const live = os.filter((o) => o.e === null || o.e >= today);
         const pool = live.length ? live : os;

@@ -1476,9 +1476,17 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
         });
         const sortedDates = order.map(i => dArr[i]);
         for (let i = 0; i < sortedDates.length; i++) dArr[i] = sortedDates[i];
+        // 參考值（STORE_META）是照欄位索引存的，要跟著值一起搬。
+        // 沒搬的話，只有部分日期有抽的項目（ALP、GGT、ALT…）參考值會留在舊位置，
+        // 高低判讀拿不到參考值、↑↓ 不標（2026-12-09 22-01 實測）
+        const meta = STORE_META.get(dataMap);
         for (const nm of Object.keys(dataMap)) {
             const old = dataMap[nm].slice();
             for (let i = 0; i < order.length; i++) dataMap[nm][i] = old[order[i]] || '';
+            if (meta && meta[nm]) {
+                const oldM = meta[nm].slice();
+                meta[nm] = order.map((o) => oldM[o]);
+            }
         }
     }
 
@@ -2470,18 +2478,28 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
 
     // 參考值字串 → { lo, hi }。認得 a~b / a-b / ≦x / ≧x / Normal(<30) 等寫法；
     // 「本項結果屬計算值」這種說明文字回 null（＝無法判定高低）。
+    // 2026-12-09 22-01 實測的寫法：
+    //   「<1 (評估感染…)；…Low < 0.1, Average 0.1~0.3…」→ 取最前面的 <1，不是後面說明裡的 0.1~0.3
+    //   「成人(< 60 years) : 0.8 - 2.4 mg/L」→ 年齡條件先拿掉，取 0.8-2.4
+    //   「serum: 635-1741」「-2-+3」「0.36–0.75」（en dash）「0.92‑1.68」（不斷行連字號）
     function parseRef(ref) {
         if (!ref) return null;
-        const s = String(ref).replace(/\s+/g, '');
-        let m = s.match(/(-?\d+(?:\.\d+)?)[~～](-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: +m[2] };
-        m = s.match(/^(-?\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: +m[2] };
-        m = s.match(/[≦≤<]=?(-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: -Infinity, hi: +m[1] };
-        m = s.match(/[≧≥>]=?(-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: Infinity };
-        return null;
+        const s = String(ref).replace(/\s+/g, '').replace(/[‐-―−]/g, '-')
+            .replace(/[(（]?[<>≦≧≤≥]=?\d+(?:\.\d+)?(?:years?|y\/?o|歲)[)）]?/gi, '');
+        const N = '-?\\d+(?:\\.\\d+)?', P = '\\+?(\\d+(?:\\.\\d+)?)';
+        const pats = [
+            [new RegExp(`(${N})[~～]${P}`), (m) => ({ lo: +m[1], hi: +m[2] })],
+            // a-b：a 前面不能是數字或小數點（避免切到 2024.09.30 這種）
+            [new RegExp(`(?:^|[^\\d.])(${N})-${P}`), (m) => ({ lo: +m[1], hi: +m[2] })],
+            [new RegExp(`[≦≤<]=?(${N})`), (m) => ({ lo: -Infinity, hi: +m[1] })],
+            [new RegExp(`[≧≥>]=?(${N})`), (m) => ({ lo: +m[1], hi: Infinity })],
+        ];
+        let best = null;
+        for (const [re, mk] of pats) {
+            const m = s.match(re);
+            if (m && (!best || m.index < best.at)) best = { at: m.index, r: mk(m) };
+        }
+        return best ? best.r : null;
     }
 
     // 值字串 → 數字。「100 (2+)」→100、「≧300 (2+)」→300、「>150」→150；

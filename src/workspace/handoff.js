@@ -255,9 +255,9 @@
     const abxList = d.abx.v || [];
     // 含糖點滴與靜脈營養已經放在 [Nutrition]，Meds 不重複
     const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))) && !isNutri(m));
-    // 依 ATC 第一碼分類，類內照開始時間排（使用者 2026-12-09）；分類名稱一行「=荷爾蒙=」，不空行。整欄一起對齊
+    // 依 ATC 第一碼分類，類內照開始時間排（使用者 2026-12-09）；分類名稱一行「---------荷爾蒙---------」（使用者 2026-12-09：原本的 =荷爾蒙= 在 Sheet 上不好看），不空行。整欄一起對齊
     const grouped = C.medGroups(meds.map((m) => ({ atc: m.atc, start: m.start, row: [medName(m.name) || m.name, m.dose, m.route, m.freq, fin(m.start) ? `${md(m.start)}-` : ''] })));
-    const medText = (() => { const lines = C.align(grouped.flatMap((g) => g.items.map((x) => x.row))).split('\n'); let i = 0; return grouped.map((g) => [`=${g.name}=`, ...g.items.map(() => lines[i++])].join('\n')).join('\n'); })();
+    const medText = (() => { const lines = C.align(grouped.flatMap((g) => g.items.map((x) => x.row))).split('\n'); let i = 0; return grouped.map((g) => [`---------${g.name}---------`, ...g.items.map(() => lines[i++])].join('\n')).join('\n'); })();
     const colH = meds.length ? '[Meds]\n' + medText : '';
 
     const errs = ['notes', 'nb', 'labs', 'abx', 'mar', 'pacs', 'tubes', 'vit', 'diet', 'orders', 'pending'].filter((k) => d[k].err).map((k) => `${k}: ${d[k].err}`);

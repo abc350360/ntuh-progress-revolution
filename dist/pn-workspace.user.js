@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.11
+// @version      0.9.12
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -1486,9 +1486,17 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
         });
         const sortedDates = order.map(i => dArr[i]);
         for (let i = 0; i < sortedDates.length; i++) dArr[i] = sortedDates[i];
+        // 參考值（STORE_META）是照欄位索引存的，要跟著值一起搬。
+        // 沒搬的話，只有部分日期有抽的項目（ALP、GGT、ALT…）參考值會留在舊位置，
+        // 高低判讀拿不到參考值、↑↓ 不標（2026-12-09 22-01 實測）
+        const meta = STORE_META.get(dataMap);
         for (const nm of Object.keys(dataMap)) {
             const old = dataMap[nm].slice();
             for (let i = 0; i < order.length; i++) dataMap[nm][i] = old[order[i]] || '';
+            if (meta && meta[nm]) {
+                const oldM = meta[nm].slice();
+                meta[nm] = order.map((o) => oldM[o]);
+            }
         }
     }
 
@@ -2480,18 +2488,28 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
 
     // 參考值字串 → { lo, hi }。認得 a~b / a-b / ≦x / ≧x / Normal(<30) 等寫法；
     // 「本項結果屬計算值」這種說明文字回 null（＝無法判定高低）。
+    // 2026-12-09 22-01 實測的寫法：
+    //   「<1 (評估感染…)；…Low < 0.1, Average 0.1~0.3…」→ 取最前面的 <1，不是後面說明裡的 0.1~0.3
+    //   「成人(< 60 years) : 0.8 - 2.4 mg/L」→ 年齡條件先拿掉，取 0.8-2.4
+    //   「serum: 635-1741」「-2-+3」「0.36–0.75」（en dash）「0.92‑1.68」（不斷行連字號）
     function parseRef(ref) {
         if (!ref) return null;
-        const s = String(ref).replace(/\s+/g, '');
-        let m = s.match(/(-?\d+(?:\.\d+)?)[~～](-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: +m[2] };
-        m = s.match(/^(-?\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: +m[2] };
-        m = s.match(/[≦≤<]=?(-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: -Infinity, hi: +m[1] };
-        m = s.match(/[≧≥>]=?(-?\d+(?:\.\d+)?)/);
-        if (m) return { lo: +m[1], hi: Infinity };
-        return null;
+        const s = String(ref).replace(/\s+/g, '').replace(/[‐-―−]/g, '-')
+            .replace(/[(（]?[<>≦≧≤≥]=?\d+(?:\.\d+)?(?:years?|y\/?o|歲)[)）]?/gi, '');
+        const N = '-?\\d+(?:\\.\\d+)?', P = '\\+?(\\d+(?:\\.\\d+)?)';
+        const pats = [
+            [new RegExp(`(${N})[~～]${P}`), (m) => ({ lo: +m[1], hi: +m[2] })],
+            // a-b：a 前面不能是數字或小數點（避免切到 2024.09.30 這種）
+            [new RegExp(`(?:^|[^\\d.])(${N})-${P}`), (m) => ({ lo: +m[1], hi: +m[2] })],
+            [new RegExp(`[≦≤<]=?(${N})`), (m) => ({ lo: -Infinity, hi: +m[1] })],
+            [new RegExp(`[≧≥>]=?(${N})`), (m) => ({ lo: +m[1], hi: Infinity })],
+        ];
+        let best = null;
+        for (const [re, mk] of pats) {
+            const m = s.match(re);
+            if (m && (!best || m.index < best.at)) best = { at: m.index, r: mk(m) };
+        }
+        return best ? best.r : null;
     }
 
     // 值字串 → 數字。「100 (2+)」→100、「≧300 (2+)」→300、「>150」→150；
@@ -7291,9 +7309,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const abxList = d.abx.v || [];
     // 含糖點滴與靜脈營養已經放在 [Nutrition]，Meds 不重複
     const meds = today.filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))) && !isNutri(m));
-    // 依 ATC 第一碼分類，類內照開始時間排（使用者 2026-12-09）；分類名稱一行「=荷爾蒙=」，不空行。整欄一起對齊
+    // 依 ATC 第一碼分類，類內照開始時間排（使用者 2026-12-09）；分類名稱一行「---------荷爾蒙---------」（使用者 2026-12-09：原本的 =荷爾蒙= 在 Sheet 上不好看），不空行。整欄一起對齊
     const grouped = C.medGroups(meds.map((m) => ({ atc: m.atc, start: m.start, row: [medName(m.name) || m.name, m.dose, m.route, m.freq, fin(m.start) ? `${md(m.start)}-` : ''] })));
-    const medText = (() => { const lines = C.align(grouped.flatMap((g) => g.items.map((x) => x.row))).split('\n'); let i = 0; return grouped.map((g) => [`=${g.name}=`, ...g.items.map(() => lines[i++])].join('\n')).join('\n'); })();
+    const medText = (() => { const lines = C.align(grouped.flatMap((g) => g.items.map((x) => x.row))).split('\n'); let i = 0; return grouped.map((g) => [`---------${g.name}---------`, ...g.items.map(() => lines[i++])].join('\n')).join('\n'); })();
     const colH = meds.length ? '[Meds]\n' + medText : '';
 
     const errs = ['notes', 'nb', 'labs', 'abx', 'mar', 'pacs', 'tubes', 'vit', 'diet', 'orders', 'pending'].filter((k) => d[k].err).map((k) => `${k}: ${d[k].err}`);

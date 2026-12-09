@@ -1,8 +1,8 @@
 // 病房清單（OpenWard.aspx）的「全病房交班單」：勾好的病人（沒勾就全部）逐一讀 HIS，整理成格式統一的交班單，
 // 複製成 Google Sheet 可以直接貼上的表格（每位一列、A–H 八欄）。只讀資料，不寫病歷。
 // 欄位照使用者 2026/12 交班單的 12/04 版：A 基本資料、B 診斷、C Course、D Condition／影像／其他檢查、E 住院計畫、
-// F Abx／Pathogen、G Lab、H Meds。Course 只有敘述沒有 timeline 的病人，另外產生一份 ChatGPT 指令（去識別），
-// 回覆貼回來後依內容雜湊記在這台電腦，同一段敘述下次不用再送。
+// F Abx／Pathogen、G Lab、H Meds。每位病人的 Course 都另外產生 ChatGPT 指令（去識別），改寫成中英混寫的 timeline
+// （只有敘述的順便轉成條列）；回覆貼回來後依內容雜湊記在這台電腦，同一段 course 下次不用再送。
 (() => {
   'use strict';
   if (!/\/OpenWard\.aspx$/i.test(location.pathname)) return;
@@ -317,18 +317,27 @@
   }
   // 全病房：入院兩週前的事件略過、最多 30 筆；自己的病人：入院前的 presentation 要留，不略過、最多 40 筆
   const span = (r) => (r.mine ? [NaN, 40] : [r.admMs, 30]);
+  // 送 ChatGPT 的內容（使用者 2026-12-09：每位病人的 course 都改寫成中英混寫）：敘述照舊，
+  // 腳本整理好的 timeline 放在「【timeline】」底下，請 ChatGPT 逐日改寫、和敘述合成一份
+  function gptInput(r) {
+    const tl = C.courseText(r.scriptEs, ...span(r)).split('\n').filter((l) => /^- /.test(l)).join('\n');
+    return [r.narrative, tl && `【timeline】\n${tl}`].filter(Boolean).join('\n\n');
+  }
   function courseOf(r) {
     const now = (+new Date());
-    if (!r.narrative) return { text: C.courseText(r.scriptEs, ...span(r)), how: r.scriptEs.length ? 'script' : 'none' };
-    const hit = cacheGet()[C.hash(r.narrative)];
+    const script = C.courseText(r.scriptEs, ...span(r));
+    const input = gptInput(r);
+    if (!input) return { text: '', how: 'none' };
+    const hit = cacheGet()[C.hash(input)];
     if (hit) {
-      // ChatGPT 的 timeline 和腳本抓到的事件合在一起（同一天內容相近的只留一筆）
-      const gpt = C.entriesFromCourse(hit.text, now);
-      const undated = gpt.filter((e) => e.ms === -Infinity);
-      return { text: C.courseText([...undated, ...C.mergeEntries([gpt.filter((e) => e.ms !== -Infinity), r.scriptEs])], ...span(r)), how: 'gpt' };
+      // ChatGPT 的回覆已經含腳本的 timeline，直接用；腳本略掉的筆數照舊寫在第一行
+      let text = C.courseText(C.entriesFromCourse(hit.text, now), ...span(r));
+      const skip = script.match(/^（略：[^\n]*）/);
+      if (skip && !/^（略：/.test(text)) text = `${skip[0]}\n${text}`;
+      return { text, how: 'gpt', missing: hit.missing || [] };
     }
-    const head = r.scriptEs.length ? C.courseText(r.scriptEs, ...span(r)) + '\n' : '';
-    return { text: head + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
+    if (!r.narrative) return { text: script, how: 'script' };
+    return { text: (r.scriptEs.length ? script + '\n' : '') + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
   }
 
   /* ---------- 畫面 ---------- */
@@ -380,13 +389,19 @@
     try { return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); }
   }
 
-  function needGpt() { return state.rows.filter((r) => r.res && courseOf(r.res).how === 'pending'); }
-  // 給 ChatGPT 的指令：只有代號（P01…）與去識別後的敘述，不帶床號、姓名、病歷號
-  const gptPrompt = () => C.prompt(needGpt().map((r) => ({ key: r.key, text: C.deidentify(r.res.narrative, [r.p.name, r.p.chart]) })));
+  function needGpt() { return state.rows.filter((r) => r.res && /^(?:pending|script)$/.test(courseOf(r.res).how)); }
+  // 給 ChatGPT 的指令：只有代號（P01…）與去識別後的 course，不帶床號、姓名、病歷號。病人多時分批（見 C.prompts）
+  const gptBatches = () => C.prompts(needGpt().map((r) => ({ key: r.key, text: C.deidentify(gptInput(r.res), [r.p.name, r.p.chart]) })));
+  const gptPrompt = () => gptBatches().map((b) => b.text).join('\n\n');
   function applyReply(text) {
     const got = C.parseReply(text);
     const c = cacheGet(); let n = 0;
-    for (const r of state.rows) if (r.res && r.res.narrative && got[r.key]) { c[C.hash(r.res.narrative)] = { at: (+new Date()), text: got[r.key] }; n++; }
+    for (const r of state.rows) {
+      const input = r.res && gptInput(r.res);
+      if (!input || !got[r.key]) continue;
+      c[C.hash(input)] = { at: (+new Date()), text: got[r.key], missing: C.missingDates(input, got[r.key]) };
+      n++;
+    }
     cacheSet(c);
     return n;
   }
@@ -405,13 +420,18 @@
     const rows = state.rows, gpt = needGpt();
     const bad = rows.filter((r) => !r.res).length;
     const audited = rows.filter((r) => r.res && r.res.audit.length);
-    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}` : c === 'gpt' ? 'course：ChatGPT（暫存）' : c === 'pending' ? 'course：等 ChatGPT' : 'course：沒有找到'; };
+    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}（還沒改寫）` : c === 'gpt' ? 'course：ChatGPT 改寫（暫存）' : c === 'pending' ? 'course：只有敘述，等 ChatGPT' : 'course：沒有找到'; };
+    const batches = gpt.length ? gptBatches() : [];
+    const narr = gpt.filter((r) => courseOf(r.res).how === 'pending').length;
+    // ChatGPT 回覆少了【timeline】裡的日期：可能漏寫，提醒回頭看
+    const miss = rows.filter((r) => r.res && (courseOf(r.res).missing || []).length);
     panel.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>${MODES[state.mode].name}：${rows.length} 位</b><button type="button" data-act="close" style="border:0;background:none;font-size:16px;cursor:pointer" aria-label="關閉">×</button></div>
-      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 只有敘述，要請 ChatGPT 轉成 timeline：` : 'course 都已經是 timeline。'}</p>
+      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 要請 ChatGPT 改寫成中英混寫${narr ? `（其中 ${narr} 位只有敘述，順便轉成 timeline）` : ''}：` : 'course 都已經改寫好。'}</p>
+      ${miss.length ? `<p style="margin:0 0 8px;color:#a33">⚠ ChatGPT 的回覆少了這幾天，可能漏寫：${miss.map((r) => esc(`${r.p.ward}-${r.p.room}-${r.p.bed} ${courseOf(r.res).missing.join('、')}`)).join('；')}</p>` : ''}
       ${gpt.length ? `<ol style="margin:0 0 8px 18px;padding:0">
-        <li>按 <button type="button" data-act="prompt">複製 ChatGPT 指令（${gpt.length} 位，已去識別）</button>，到 ChatGPT 貼上送出。</li>
-        <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」。</li></ol>
+        <li>${batches.length > 1 ? `分 ${batches.length} 批（一次回太長 ChatGPT 會截斷），每批各自送出：` : ''}${batches.map((b, i) => `<button type="button" data-act="prompt" data-batch="${i}">複製 ChatGPT 指令${batches.length > 1 ? ` 第 ${i + 1} 批（${esc(b.keys[0])}–${esc(b.keys[b.keys.length - 1])}，${b.keys.length} 位）` : `（${b.keys.length} 位）`}，已去識別</button>`).join(' ')}，到 ChatGPT 貼上送出。</li>
+        <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」（每批分開貼、或幾批的回覆接在一起貼都可以）。</li></ol>
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
       <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
@@ -426,8 +446,10 @@
     const msg = (s) => { const el = panel.querySelector('#pnw-ho-msg'); if (el) el.textContent = s; };
     if (act === 'close') { panel.hidden = true; return; }
     if (act === 'prompt') {
-      const ok = await copyText(gptPrompt());
-      e.target.textContent = ok ? `已複製 ✓（${needGpt().length} 位）` : '複製失敗，再按一次';
+      const b = gptBatches()[+e.target.getAttribute('data-batch') || 0];
+      if (!b) return;
+      const ok = await copyText(b.text);
+      e.target.textContent = ok ? `已複製 ✓（${b.keys[0]}–${b.keys[b.keys.length - 1]}）` : '複製失敗，再按一次';
       return;
     }
     if (act === 'apply') {

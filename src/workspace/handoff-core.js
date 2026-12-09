@@ -170,8 +170,17 @@ const PNW_HANDOFF_CORE = (() => {
       if (old.length) { list = list.filter((e) => !old.includes(e)); notes.push(`入院兩週前的 ${old.length} 筆`); }
     }
     if (list.length > max) { notes.push(`較早的 ${list.length - max} 筆`); list = list.slice(-max); }
-    return [notes.length ? `（略：${notes.join('、')}）` : '', ...list.map((e) => `- ${e.md} ${e.text}`)].filter(Boolean).join('\n');
+    // 同一天的併成一行（使用者 2026-12-09：同一天拆兩行很佔空間）；沒有日期的照舊各一行
+    const days = [];
+    for (const e of list) {
+      const last = days[days.length - 1];
+      if (last && last.md === e.md && e.md !== '??/??') last.text += `; ${e.text}`;
+      else days.push({ md: e.md, text: e.text });
+    }
+    return [notes.length ? `（略：${notes.join('、')}）` : '', ...days.map((e) => `- ${e.md} ${tidy(e.text)}`)].filter(Boolean).join('\n');
   }
+  // 「--------------night shift--------------------;」這種行內分隔 →「night shift:」
+  const tidy = (t) => String(t).replace(/(?:;\s*)?-{4,}\s*([^-;]{1,30}?)\s*-{4,}\s*;?\s*/g, (m, w, i) => `${i ? '; ' : ''}${w}: `).trim();
 
   /* ---------- 敘述型 course 是不是要交給 ChatGPT ---------- */
   function isNarrative(text) {
@@ -564,15 +573,42 @@ const PNW_HANDOFF_CORE = (() => {
     for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
     return t;
   }
-  const PROMPT_HEAD = `把下面每位病人的住院經過改寫成交班單用的 timeline。規則：
-1. 每位病人先照抄「### 代號」那一行，下面一個事件一行，格式「- MM/DD 事件」，由舊到新排。
-2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
-3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
-4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
-5. 只輸出 timeline，不要前言、結語或其他說明。整份 timeline 放在同一個 \`\`\`text 程式碼區塊裡，代號那行就寫「### P01」，不要加粗或其他 Markdown 格式。
-6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。`;
+  // 使用者 2026-12-09：course 改寫成中英混寫（母語是中文，讀得快也比較短），專有名詞留英文；不刪內容，
+  // 家屬意見、DNR、會診、報床、fluid status 都會影響 plan
+  const PROMPT_HEAD = `把下面每位病人的住院經過整理成交班單用的 timeline。讀的人母語是中文。規則：
+1. 每位病人先照抄「### 代號」那一行，下面一天一行，格式「- MM/DD 事件」，由舊到新排。同一天的事件併成一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
+2. 不刪內容：原文的每一件事都要留下來，包括家屬意見、DNR 與 code status、會診與各科建議、報床與轉床、I/O、BW、UF、dry weight 和所有數字。只改寫法，不要補充或推測，也不要加自己的註記（例如「原文有問號」）；原文有問號就照寫問號。
+3. 中英混寫：每句話、每個詞，中文和英文哪種寫法比較短就用哪種。這些照原文寫英文：藥名、抗生素、病原與菌名、病名、檢查與檢驗名稱、數值與單位、劑量與頻率（QD、Q8H、1#）、呼吸器與管路設定、臨床常用縮寫（HoTN、desat、AfRVR、HD、UF、IDH、PCT、NJ、TPN）。其他敘述寫中文，例如「try collar 4hr BID -> AM failed; keep ventilator」寫成「試 collar 4hr BID，早上失敗 → 續 ventilator」，「discuss with ID for HSV PNA > Add acyclovir」寫成「與 ID 討論 HSV PNA → 加 acyclovir」。
+4. 待辦標記：「(v)」是做完了，直接寫那件事；「()」是還沒做，寫成「待…」；「(x)」是沒做成，寫成「未…」。
+5. 「【timeline】」底下是已經整理好的條列，逐日改寫，日期照抄。其他段落是敘述，轉成條列後和 timeline 合在一起，同一天的併成一行；敘述裡沒有日期的事件寫「- ??/?? 事件」，放在最前面。
+6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。
+7. 只輸出 timeline，不要前言、結語或其他說明。整份 timeline 放在同一個 \`\`\`text 程式碼區塊裡，代號那行就寫「### P01」，不要加粗或其他 Markdown 格式。`;
   function prompt(items) {
     return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
+  }
+  /** 病人太多時分批：ChatGPT 一次回太長會截斷或自己縮短。每批病人內容合計約 budget 字，單一位超過的自己一批 */
+  function prompts(items, budget = 10000) {
+    const out = [];
+    let cur = [], n = 0;
+    for (const it of items) {
+      const len = it.text.length;
+      if (cur.length && n + len > budget) { out.push(cur); cur = []; n = 0; }
+      cur.push(it); n += len;
+    }
+    if (cur.length) out.push(cur);
+    return out.map((b) => ({ keys: b.map((it) => it.key), text: prompt(b) }));
+  }
+  /** 【timeline】裡有、ChatGPT 回覆裡沒有的日期（日期範圍涵蓋的也算有）：用來提醒可能被漏掉的那幾天 */
+  function missingDates(input, reply) {
+    const tl = (String(input || '').split('【timeline】')[1] || '').split(/\n【/)[0];
+    const want = [...new Set([...tl.matchAll(/^\s*-\s*(\d{2})\/(\d{2})/gm)].map((m) => `${m[1]}/${m[2]}`))];
+    const v = (mo, d) => +mo * 32 + +d;
+    const spans = [];
+    for (const m of String(reply || '').matchAll(/^\s*-\s*(\d{1,2})\/(\d{1,2})(?:\s*[–~-]\s*(?:(\d{1,2})\/)?(\d{1,2}))?/gm)) {
+      const a = v(m[1], m[2]);
+      spans.push([a, m[4] ? v(m[3] || m[1], m[4]) : a]);
+    }
+    return want.filter((md) => { const [mo, d] = md.split('/'); const x = v(mo, d); return !spans.some(([a, b]) => x >= a && x <= b); });
   }
   /** ChatGPT 的回覆：依「### 代號」切開，回傳 { 代號: timeline 文字 } */
   // ChatGPT 的回覆可能被改過格式（使用者 2026-12-09）：代號加粗成「### **P28**」、
@@ -825,6 +861,6 @@ const PNW_HANDOFF_CORE = (() => {
     return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
   }
 
-  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, missingDates, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;

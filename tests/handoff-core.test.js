@@ -115,6 +115,26 @@ t('ChatGPT：去識別、指令、回覆切回各病人', () => {
   assert.deepStrictEqual(es.map((e) => e.md), ['??/??', '11/20']);
 });
 
+t('ChatGPT：中英混寫的指令、分批、漏掉的日期', () => {
+  const pr = C.prompt([{ key: 'P01', text: '【timeline】\n- 11/16 (v) try collar' }]);
+  assert.ok(/中英混寫/.test(pr) && /不刪內容/.test(pr) && /家屬意見/.test(pr) && /「\(\)」是還沒做/.test(pr));
+  const items = [{ key: 'P01', text: 'a'.repeat(6000) }, { key: 'P02', text: 'b'.repeat(6000) }, { key: 'P03', text: 'c'.repeat(3000) }, { key: 'P04', text: 'd'.repeat(12000) }];
+  assert.deepStrictEqual(C.prompts(items).map((b) => b.keys), [['P01'], ['P02', 'P03'], ['P04']]);
+  assert.ok(C.prompts(items)[1].text.includes('### P02\n') && C.prompts(items)[1].text.includes('### P03\n'));
+  const input = '【入院前】\n12/01 ER\n\n【timeline】\n- 11/13 a\n- 11/14 b\n- 11/15 c\n- 11/20 d\n- 12/01 e';
+  // 11/14–11/15 的範圍涵蓋 11/15；11/20 沒寫到
+  assert.deepStrictEqual(C.missingDates(input, '- ??/?? ER\n- 11/13 A\n- 11/14–11/15 B C\n- 12/01 E'), ['11/20']);
+  assert.deepStrictEqual(C.missingDates('沒有 timeline 的敘述 11/20', '- 11/21 x'), []);
+});
+
+t('course：同一天併成一行、行內分隔線', () => {
+  const ms = (d) => new Date(2026, 10, d).getTime();
+  const es = [{ ms: ms(17), md: '11/17', text: 'try collar' }, { ms: ms(17) + 1, md: '11/17', text: 'Consider laxis' }, { ms: ms(18), md: '11/18', text: 'HoTN; --------------night shift--------------------; desat' }];
+  assert.strictEqual(C.courseText(es), '- 11/17 try collar; Consider laxis\n- 11/18 HoTN; night shift: desat');
+  const und = [{ ms: -Infinity, md: '??/??', text: 'a' }, { ms: -Infinity, md: '??/??', text: 'b' }];
+  assert.strictEqual(C.courseText(und), '- ??/?? a\n- ??/?? b');
+});
+
 t('敘述型判斷', () => {
   assert.ok(C.isNarrative('After admission, empirical antibiotic therapy with Brosym was initiated for suspected pneumonia. Hematology consultation was arranged due to elevated uric acid and LDH levels.'.repeat(2)));
   assert.ok(!C.isNarrative('- 11/26 CT\n- 11/27 Admitted\n- 11/28 Fever'));

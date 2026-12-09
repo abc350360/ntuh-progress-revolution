@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.16
+// @version      0.9.17
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -4299,8 +4299,17 @@ const PNW_HANDOFF_CORE = (() => {
       if (old.length) { list = list.filter((e) => !old.includes(e)); notes.push(`入院兩週前的 ${old.length} 筆`); }
     }
     if (list.length > max) { notes.push(`較早的 ${list.length - max} 筆`); list = list.slice(-max); }
-    return [notes.length ? `（略：${notes.join('、')}）` : '', ...list.map((e) => `- ${e.md} ${e.text}`)].filter(Boolean).join('\n');
+    // 同一天的併成一行（使用者 2026-12-09：同一天拆兩行很佔空間）；沒有日期的照舊各一行
+    const days = [];
+    for (const e of list) {
+      const last = days[days.length - 1];
+      if (last && last.md === e.md && e.md !== '??/??') last.text += `; ${e.text}`;
+      else days.push({ md: e.md, text: e.text });
+    }
+    return [notes.length ? `（略：${notes.join('、')}）` : '', ...days.map((e) => `- ${e.md} ${tidy(e.text)}`)].filter(Boolean).join('\n');
   }
+  // 「--------------night shift--------------------;」這種行內分隔 →「night shift:」
+  const tidy = (t) => String(t).replace(/(?:;\s*)?-{4,}\s*([^-;]{1,30}?)\s*-{4,}\s*;?\s*/g, (m, w, i) => `${i ? '; ' : ''}${w}: `).trim();
 
   /* ---------- 敘述型 course 是不是要交給 ChatGPT ---------- */
   function isNarrative(text) {
@@ -4693,15 +4702,42 @@ const PNW_HANDOFF_CORE = (() => {
     for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
     return t;
   }
-  const PROMPT_HEAD = `把下面每位病人的住院經過改寫成交班單用的 timeline。規則：
-1. 每位病人先照抄「### 代號」那一行，下面一個事件一行，格式「- MM/DD 事件」，由舊到新排。
-2. 同一天的事件放在同一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
-3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
-4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
-5. 只輸出 timeline，不要前言、結語或其他說明。整份 timeline 放在同一個 \`\`\`text 程式碼區塊裡，代號那行就寫「### P01」，不要加粗或其他 Markdown 格式。
-6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。`;
+  // 使用者 2026-12-09：course 改寫成中英混寫（母語是中文，讀得快也比較短），專有名詞留英文；不刪內容，
+  // 家屬意見、DNR、會診、報床、fluid status 都會影響 plan
+  const PROMPT_HEAD = `把下面每位病人的住院經過整理成交班單用的 timeline。讀的人母語是中文。規則：
+1. 每位病人先照抄「### 代號」那一行，下面一天一行，格式「- MM/DD 事件」，由舊到新排。同一天的事件併成一行，用「; 」分隔。日期範圍寫「- MM/DD–MM/DD 事件」。
+2. 不刪內容：原文的每一件事都要留下來，包括家屬意見、DNR 與 code status、會診與各科建議、報床與轉床、I/O、BW、UF、dry weight 和所有數字。只改寫法，不要補充或推測，也不要加自己的註記（例如「原文有問號」）；原文有問號就照寫問號。
+3. 中英混寫：每句話、每個詞，中文和英文哪種寫法比較短就用哪種。這些照原文寫英文：藥名、抗生素、病原與菌名、病名、檢查與檢驗名稱、數值與單位、劑量與頻率（QD、Q8H、1#）、呼吸器與管路設定、臨床常用縮寫（HoTN、desat、AfRVR、HD、UF、IDH、PCT、NJ、TPN）。其他敘述寫中文，例如「try collar 4hr BID -> AM failed; keep ventilator」寫成「試 collar 4hr BID，早上失敗 → 續 ventilator」，「discuss with ID for HSV PNA > Add acyclovir」寫成「與 ID 討論 HSV PNA → 加 acyclovir」。
+4. 待辦標記：「(v)」是做完了，直接寫那件事；「()」是還沒做，寫成「待…」；「(x)」是沒做成，寫成「未…」。
+5. 「【timeline】」底下是已經整理好的條列，逐日改寫，日期照抄。其他段落是敘述，轉成條列後和 timeline 合在一起，同一天的併成一行；敘述裡沒有日期的事件寫「- ??/?? 事件」，放在最前面。
+6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。
+7. 只輸出 timeline，不要前言、結語或其他說明。整份 timeline 放在同一個 \`\`\`text 程式碼區塊裡，代號那行就寫「### P01」，不要加粗或其他 Markdown 格式。`;
   function prompt(items) {
     return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
+  }
+  /** 病人太多時分批：ChatGPT 一次回太長會截斷或自己縮短。每批病人內容合計約 budget 字，單一位超過的自己一批 */
+  function prompts(items, budget = 10000) {
+    const out = [];
+    let cur = [], n = 0;
+    for (const it of items) {
+      const len = it.text.length;
+      if (cur.length && n + len > budget) { out.push(cur); cur = []; n = 0; }
+      cur.push(it); n += len;
+    }
+    if (cur.length) out.push(cur);
+    return out.map((b) => ({ keys: b.map((it) => it.key), text: prompt(b) }));
+  }
+  /** 【timeline】裡有、ChatGPT 回覆裡沒有的日期（日期範圍涵蓋的也算有）：用來提醒可能被漏掉的那幾天 */
+  function missingDates(input, reply) {
+    const tl = (String(input || '').split('【timeline】')[1] || '').split(/\n【/)[0];
+    const want = [...new Set([...tl.matchAll(/^\s*-\s*(\d{2})\/(\d{2})/gm)].map((m) => `${m[1]}/${m[2]}`))];
+    const v = (mo, d) => +mo * 32 + +d;
+    const spans = [];
+    for (const m of String(reply || '').matchAll(/^\s*-\s*(\d{1,2})\/(\d{1,2})(?:\s*[–~-]\s*(?:(\d{1,2})\/)?(\d{1,2}))?/gm)) {
+      const a = v(m[1], m[2]);
+      spans.push([a, m[4] ? v(m[3] || m[1], m[4]) : a]);
+    }
+    return want.filter((md) => { const [mo, d] = md.split('/'); const x = v(mo, d); return !spans.some(([a, b]) => x >= a && x <= b); });
   }
   /** ChatGPT 的回覆：依「### 代號」切開，回傳 { 代號: timeline 文字 } */
   // ChatGPT 的回覆可能被改過格式（使用者 2026-12-09）：代號加粗成「### **P28**」、
@@ -4954,7 +4990,7 @@ const PNW_HANDOFF_CORE = (() => {
     return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
   }
 
-  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, missingDates, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -7111,8 +7147,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
 // 病房清單（OpenWard.aspx）的「全病房交班單」：勾好的病人（沒勾就全部）逐一讀 HIS，整理成格式統一的交班單，
 // 複製成 Google Sheet 可以直接貼上的表格（每位一列、A–H 八欄）。只讀資料，不寫病歷。
 // 欄位照使用者 2026/12 交班單的 12/04 版：A 基本資料、B 診斷、C Course、D Condition／影像／其他檢查、E 住院計畫、
-// F Abx／Pathogen、G Lab、H Meds。Course 只有敘述沒有 timeline 的病人，另外產生一份 ChatGPT 指令（去識別），
-// 回覆貼回來後依內容雜湊記在這台電腦，同一段敘述下次不用再送。
+// F Abx／Pathogen、G Lab、H Meds。每位病人的 Course 都另外產生 ChatGPT 指令（去識別），改寫成中英混寫的 timeline
+// （只有敘述的順便轉成條列）；回覆貼回來後依內容雜湊記在這台電腦，同一段 course 下次不用再送。
 (() => {
   'use strict';
   if (!/\/OpenWard\.aspx$/i.test(location.pathname)) return;
@@ -7427,18 +7463,27 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
   // 全病房：入院兩週前的事件略過、最多 30 筆；自己的病人：入院前的 presentation 要留，不略過、最多 40 筆
   const span = (r) => (r.mine ? [NaN, 40] : [r.admMs, 30]);
+  // 送 ChatGPT 的內容（使用者 2026-12-09：每位病人的 course 都改寫成中英混寫）：敘述照舊，
+  // 腳本整理好的 timeline 放在「【timeline】」底下，請 ChatGPT 逐日改寫、和敘述合成一份
+  function gptInput(r) {
+    const tl = C.courseText(r.scriptEs, ...span(r)).split('\n').filter((l) => /^- /.test(l)).join('\n');
+    return [r.narrative, tl && `【timeline】\n${tl}`].filter(Boolean).join('\n\n');
+  }
   function courseOf(r) {
     const now = (+new Date());
-    if (!r.narrative) return { text: C.courseText(r.scriptEs, ...span(r)), how: r.scriptEs.length ? 'script' : 'none' };
-    const hit = cacheGet()[C.hash(r.narrative)];
+    const script = C.courseText(r.scriptEs, ...span(r));
+    const input = gptInput(r);
+    if (!input) return { text: '', how: 'none' };
+    const hit = cacheGet()[C.hash(input)];
     if (hit) {
-      // ChatGPT 的 timeline 和腳本抓到的事件合在一起（同一天內容相近的只留一筆）
-      const gpt = C.entriesFromCourse(hit.text, now);
-      const undated = gpt.filter((e) => e.ms === -Infinity);
-      return { text: C.courseText([...undated, ...C.mergeEntries([gpt.filter((e) => e.ms !== -Infinity), r.scriptEs])], ...span(r)), how: 'gpt' };
+      // ChatGPT 的回覆已經含腳本的 timeline，直接用；腳本略掉的筆數照舊寫在第一行
+      let text = C.courseText(C.entriesFromCourse(hit.text, now), ...span(r));
+      const skip = script.match(/^（略：[^\n]*）/);
+      if (skip && !/^（略：/.test(text)) text = `${skip[0]}\n${text}`;
+      return { text, how: 'gpt', missing: hit.missing || [] };
     }
-    const head = r.scriptEs.length ? C.courseText(r.scriptEs, ...span(r)) + '\n' : '';
-    return { text: head + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
+    if (!r.narrative) return { text: script, how: 'script' };
+    return { text: (r.scriptEs.length ? script + '\n' : '') + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
   }
 
   /* ---------- 畫面 ---------- */
@@ -7490,13 +7535,19 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     try { return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); }
   }
 
-  function needGpt() { return state.rows.filter((r) => r.res && courseOf(r.res).how === 'pending'); }
-  // 給 ChatGPT 的指令：只有代號（P01…）與去識別後的敘述，不帶床號、姓名、病歷號
-  const gptPrompt = () => C.prompt(needGpt().map((r) => ({ key: r.key, text: C.deidentify(r.res.narrative, [r.p.name, r.p.chart]) })));
+  function needGpt() { return state.rows.filter((r) => r.res && /^(?:pending|script)$/.test(courseOf(r.res).how)); }
+  // 給 ChatGPT 的指令：只有代號（P01…）與去識別後的 course，不帶床號、姓名、病歷號。病人多時分批（見 C.prompts）
+  const gptBatches = () => C.prompts(needGpt().map((r) => ({ key: r.key, text: C.deidentify(gptInput(r.res), [r.p.name, r.p.chart]) })));
+  const gptPrompt = () => gptBatches().map((b) => b.text).join('\n\n');
   function applyReply(text) {
     const got = C.parseReply(text);
     const c = cacheGet(); let n = 0;
-    for (const r of state.rows) if (r.res && r.res.narrative && got[r.key]) { c[C.hash(r.res.narrative)] = { at: (+new Date()), text: got[r.key] }; n++; }
+    for (const r of state.rows) {
+      const input = r.res && gptInput(r.res);
+      if (!input || !got[r.key]) continue;
+      c[C.hash(input)] = { at: (+new Date()), text: got[r.key], missing: C.missingDates(input, got[r.key]) };
+      n++;
+    }
     cacheSet(c);
     return n;
   }
@@ -7515,13 +7566,18 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const rows = state.rows, gpt = needGpt();
     const bad = rows.filter((r) => !r.res).length;
     const audited = rows.filter((r) => r.res && r.res.audit.length);
-    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}` : c === 'gpt' ? 'course：ChatGPT（暫存）' : c === 'pending' ? 'course：等 ChatGPT' : 'course：沒有找到'; };
+    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}（還沒改寫）` : c === 'gpt' ? 'course：ChatGPT 改寫（暫存）' : c === 'pending' ? 'course：只有敘述，等 ChatGPT' : 'course：沒有找到'; };
+    const batches = gpt.length ? gptBatches() : [];
+    const narr = gpt.filter((r) => courseOf(r.res).how === 'pending').length;
+    // ChatGPT 回覆少了【timeline】裡的日期：可能漏寫，提醒回頭看
+    const miss = rows.filter((r) => r.res && (courseOf(r.res).missing || []).length);
     panel.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>${MODES[state.mode].name}：${rows.length} 位</b><button type="button" data-act="close" style="border:0;background:none;font-size:16px;cursor:pointer" aria-label="關閉">×</button></div>
-      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 只有敘述，要請 ChatGPT 轉成 timeline：` : 'course 都已經是 timeline。'}</p>
+      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 要請 ChatGPT 改寫成中英混寫${narr ? `（其中 ${narr} 位只有敘述，順便轉成 timeline）` : ''}：` : 'course 都已經改寫好。'}</p>
+      ${miss.length ? `<p style="margin:0 0 8px;color:#a33">⚠ ChatGPT 的回覆少了這幾天，可能漏寫：${miss.map((r) => esc(`${r.p.ward}-${r.p.room}-${r.p.bed} ${courseOf(r.res).missing.join('、')}`)).join('；')}</p>` : ''}
       ${gpt.length ? `<ol style="margin:0 0 8px 18px;padding:0">
-        <li>按 <button type="button" data-act="prompt">複製 ChatGPT 指令（${gpt.length} 位，已去識別）</button>，到 ChatGPT 貼上送出。</li>
-        <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」。</li></ol>
+        <li>${batches.length > 1 ? `分 ${batches.length} 批（一次回太長 ChatGPT 會截斷），每批各自送出：` : ''}${batches.map((b, i) => `<button type="button" data-act="prompt" data-batch="${i}">複製 ChatGPT 指令${batches.length > 1 ? ` 第 ${i + 1} 批（${esc(b.keys[0])}–${esc(b.keys[b.keys.length - 1])}，${b.keys.length} 位）` : `（${b.keys.length} 位）`}，已去識別</button>`).join(' ')}，到 ChatGPT 貼上送出。</li>
+        <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」（每批分開貼、或幾批的回覆接在一起貼都可以）。</li></ol>
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
       <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
@@ -7536,8 +7592,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const msg = (s) => { const el = panel.querySelector('#pnw-ho-msg'); if (el) el.textContent = s; };
     if (act === 'close') { panel.hidden = true; return; }
     if (act === 'prompt') {
-      const ok = await copyText(gptPrompt());
-      e.target.textContent = ok ? `已複製 ✓（${needGpt().length} 位）` : '複製失敗，再按一次';
+      const b = gptBatches()[+e.target.getAttribute('data-batch') || 0];
+      if (!b) return;
+      const ok = await copyText(b.text);
+      e.target.textContent = ok ? `已複製 ✓（${b.keys[0]}–${b.keys[b.keys.length - 1]}）` : '複製失敗，再按一次';
       return;
     }
     if (act === 'apply') {

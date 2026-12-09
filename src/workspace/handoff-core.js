@@ -558,10 +558,9 @@ const PNW_HANDOFF_CORE = (() => {
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return h.toString(36) + s.length.toString(36);
   }
-  /** 去識別：病歷號、身分證字號、病人姓名、病史裡的醫師英文姓名（「Dr. Yao OPD」→「Dr. X OPD」） */
+  /** 去識別：病歷號、身分證字號、病人姓名。病史裡的醫院與醫師名字保留（使用者 2026-12-09：要知道之前在哪裡看誰，才好調病歷） */
   function deidentify(text, names) {
-    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>')
-      .replace(/\bDr\.?\s+[A-Z][A-Za-z'-]+(?:\s+[A-Z][a-z][A-Za-z'-]*)?/g, 'Dr. X');
+    let t = String(text || '').replace(/\b[A-Z][12]\d{8}\b/g, '<ID>').replace(/\b\d{7,10}\b/g, '<No>');
     for (const n of names || []) if (n && n.length >= 2) t = t.split(n).join('病人');
     return t;
   }
@@ -571,7 +570,7 @@ const PNW_HANDOFF_CORE = (() => {
 3. 只用原文有的資訊，不要補充或推測。原文沒有日期的事件寫「- ??/?? 事件」，放在最前面。
 4. 每行盡量短（120 字內），保留醫療英文、藥名、劑量、檢查結果數字。
 5. 只輸出 timeline，不要前言、結語或其他說明。
-6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。`;
+6. 標「【入院前】」的段落是入院前的病史：濃縮成 1–4 行 presentation（主訴、症狀開始、就醫經過、急診的重要發現與處置），放在 timeline 最前面。原文只有相對時間（例如 3 days ago）時日期寫 ??/??，事件裡保留相對時間。之前看診的醫院、診所與醫師名字照原文保留，不要省略。`;
   function prompt(items) {
     return PROMPT_HEAD + '\n\n' + items.map((it) => `### ${it.key}\n${it.text.trim()}`).join('\n\n');
   }
@@ -683,18 +682,94 @@ const PNW_HANDOFF_CORE = (() => {
   // 找提到這個藥、而且有理由字眼（for、due to、escalate、→、改…）的那一句，取最後一次提到的（最新）。
   // keys：藥名與學名第一個字（4 個字以上），比對不分大小寫
   const REASON = /\b(?:for|due to|d\/t|because|r\/o|cover(?:age|ing)?|emp(?:iric)?|def(?:initive)?|escalat\w*|de-?escalat\w*|switch\w*|shift\w*|upgrad\w*|downgrad\w*|chang\w*|replac\w*|stop\w*|discontinu\w*|hold|DC)\b|→|->|>|改|換|因|升級|降階|停/i;
-  function abxReason(abxText, body, keys) {
+  // 病房 30 人看下來，assessment／筆記的抗生素清單常這樣寫（使用者 2026-12-09：這種先抓）：
+  //   「Tazocin 3000mg IF Q6H 11/28-11/30 emp. for HAP」「HD Brosym 1119-1202 def. wtAB」「Brosym 1204- emp.」
+  //   「Ceftriaxone emp. 11/29-12/07」「11/18-12/02 Ceftriaxone emp. for CAP/UTI」「Brosym: 12/05- emp.」
+  //   「11/28-30 Tazocin(Supecef意識差)」
+  // 同一個藥用過兩次時，靠清單上的開始日對到 HIS 的那一段（差 2 天內）
+  const LIST_WHY = /\b(?:emp(?:iric)?|def(?:initive)?|for|due to|d\/t|cover(?:ing|age)?|prophyla\w*|r\/o)\b/i;
+  const LIST_DATE = /(?:\d{4}\/)?(\d{1,2})\/(\d{1,2})|\b(\d{2})(\d{2})(?=\s*[-–~])/g;
+  // 範圍的後半段：「-11/30」「-30」「-1202」「-(12/13)」；左括號在日期前面的（「(11/28-11/30)」）右括號留給後面一起拿掉
+  const LIST_RANGE_TAIL = /^\s*[-–~]\s*(?:\(\s*(?:\d{4}\/)?\d{1,2}(?:\/\d{1,2}|\d{2})?\s*\)|(?:\d{4}\/)?\d{1,2}(?:\/\d{1,2}|\d{2})?)?/;
+  // 理由收尾：只留第一句（句點後接大寫、「;」、「, and」處切開；「emp. For」這種縮寫的點不切），括號配好、頭尾的標點拿掉
+  const tidyWhy = (s) => {
+    let t = String(s).split(/(?<!(?:^|\s)[A-Z])(?<!\b(?:[Ee]mp|EMP|[Dd]ef|DEF|[Ss]us|[Ss]usp|r\/o|R\/O|Dr|vs|ie|eg|e\.g|i\.e|St|spp?|cf))\.\s+(?=[A-Z])|[;；。]|,\s+(?:and|with|then)\s/)[0];
+    for (let o = (t.match(/\(/g) || []).length, c = (t.match(/\)/g) || []).length; c > o && /\)\s*$/.test(t); c--) t = t.replace(/\)\s*$/, '');
+    let depth = 0, cut = -1;
+    for (let i = 0; i < t.length; i++) { if (t[i] === '(') { if (!depth) cut = i; depth++; } else if (t[i] === ')' && depth) depth--; }
+    // 沒配好的左括號：後面只剩日期（「shift to Cefepime (12/9-」）就切掉，有字就補右括號
+    if (depth) t = cut >= 3 && !/[A-Za-z\u4e00-\u9fff]/.test(t.slice(cut)) ? t.slice(0, cut) : t + ')'.repeat(depth);
+    t = t.replace(/^[\s,;:|]+|[\s,;:]+$/g, '').trim(); // 「emp.」的點留著
+    return t.length > 90 ? t.slice(0, 89) + '…' : t;
+  };
+  const LIST_NOISE = /\b\d+(?:\.\d+)?\s*(?:mg|g|gm|mcg|ug|u|iu|ml|mu|miu)\b(?:\/kg\b|(?!\/))|\b(?:IV|IF|IVF|IVD|IVA|IVP|PO|IM|SC|INH|HD|Q\d+H|QD|BID|TID|QID|QOD|STAT|HS)\b|\(?\bD\d{1,3}\)?/gi;
+  function listReason(texts, ks, start, now, latest) {
+    let undated = '';
+    for (const text of texts) {
+      for (const raw of String(text || '').split('\n')) {
+        if (raw.includes('|')) continue; // 「|」那種另外處理
+        const l = raw.replace(/^\s*(?:[-‧•*>#.]+|\(?\d{1,2}[.)])\s*/, '');
+        const low = l.toLowerCase();
+        const kpos = Math.min(...ks.map((k) => { const i = low.indexOf(k); return i < 0 ? Infinity : i; }));
+        if (!Number.isFinite(kpos) || kpos > 25) continue;
+        // 藥名那個字整個拿掉（「Tazocin(Supecef意識差)」的括號留下）
+        let ke = kpos; while (ke < l.length && /[\w-]/.test(l[ke])) ke++;
+        let ks0 = kpos; while (ks0 > 0 && /[\w-]/.test(l[ks0 - 1])) ks0--;
+        // 日期先找藥名後面的（50 字內）；沒有再看行首（「11/18-12/02 Ceftriaxone emp.」）。理由只從藥名後面找
+        const before = l.slice(0, ks0);
+        let rest = l.slice(ke).replace(/^\s*:/, '');
+        const valid = (m) => { const mo = +(m[1] || m[3]), d = +(m[2] || m[4]); return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? { m, mo, d } : null; };
+        let dm = [...rest.matchAll(LIST_DATE)].map(valid).find(Boolean) || null;
+        let inRest = !!dm;
+        if (dm && dm.m.index > 50) { dm = null; inRest = false; }
+        // 藥名前面的日期：行首的，或緊貼在藥名前（「Tazocin (10/17 換 Brosym due to diarrhea)」的 Brosym）
+        if (!dm) {
+          const bs = [...before.matchAll(LIST_DATE)].map(valid).filter(Boolean);
+          const near = bs.filter((x) => ks0 - (x.m.index + x.m[0].length) <= 6).pop();
+          dm = (bs[0] && bs[0].m.index <= 2 ? bs[0] : near) || null;
+        }
+        if (dm) {
+          if (start != null && Math.abs(msOf(dm.mo, dm.d, now) - new Date(start).setHours(0, 0, 0, 0)) > 2.5 * DAY) continue;
+          if (inRest) rest = rest.slice(0, dm.m.index) + ' ' + rest.slice(dm.m.index + dm.m[0].length).replace(LIST_RANGE_TAIL, '');
+        } else if (kpos > 4 || undated || !latest) continue; // 沒寫日期的只給這個藥最近的那段療程
+        rest = rest.replace(LIST_NOISE, ' ').replace(/\(\s*\)/g, ' ').replace(/\s+/g, ' ').trim();
+        const w = rest.match(LIST_WHY);
+        // 「Tazocin (10/16-10/17) → Brosym (…) due to diarrhea」：箭頭後面的理由是下一個藥的
+        const arrow = rest.search(/→|->|>|＞|換|改|\b(?:shift|switch|chang)\w*\s+to\b/i);
+        let why = w && (arrow < 0 || w.index < arrow) ? rest.slice(w.index) : '';
+        // 「Tazocin(Supecef意識差)」：藥名後面括號裡的話（有字、不是日期）
+        if (!why) { const par = rest.match(/^\(([^)]{2,60})\)/); if (par && /[A-Za-z\u4e00-\u9fff]{2}/.test(par[1])) why = par[1]; }
+        why = tidyWhy(why);
+        if (!why) continue;
+        if (dm) return why;
+        undated = why;
+      }
+    }
+    return undated;
+  }
+  // opt.texts：assessment、筆記、入摘這些另外要翻的文字（照優先順序）；opt.start：HIS 上這段療程的開始時間；
+  // opt.latest：false 表示同一個藥後來還有一段療程（沒寫日期的清單行不給它）
+  function abxReason(abxText, body, keys, opt = {}) {
     const ks = (keys || []).filter((k) => k && k.length >= 4).map((k) => k.toLowerCase());
     if (!ks.length) return '';
     const has = (l) => { const s = l.toLowerCase(); return ks.some((k) => s.includes(k)); };
-    const line = String(abxText || '').split('\n').find((l) => has(l) && l.includes('|'));
-    if (line) return line.slice(line.indexOf('|')).trim();
+    const listed0 = listReason([body, abxText, ...(opt.texts || [])], ks, opt.start, opt.now != null ? opt.now : (+new Date()), opt.latest !== false);
+    if (listed0) return `| ${listed0}`;
+    // 「|」之後要像理由（有理由字眼、日期或中文）；「| based on piperacillin content」「| tenofovir alafenamide」這種劑量說明不算
+    const line = String(abxText || '').split('\n').find((l) => {
+      if (!has(l) || !l.includes('|')) return false;
+      const after = l.slice(l.indexOf('|') + 1);
+      return !/^\s*based on \w+ content/i.test(after) && (REASON.test(after) || /\d{1,2}\/\d{1,2}|\b\d{4}\b|[\u4e00-\u9fff]/.test(after));
+    });
+    if (line) { const t = tidyWhy(line.slice(line.indexOf('|') + 1)); if (t) return `| ${t}`; }
     // [Abx] 裡沒寫「|」的那行（「Cefuroxime 11/23-12/03 DC」）只是用藥清單，不當理由
     const listed = new Set(String(abxText || '').split('\n').map((l) => l.trim()).filter(Boolean));
     let hit = '';
     const DATE = /^\s*[-‧•*.]?\s*(\d{1,2}\/\d{1,2}(?:[-–]\d{0,2}\/?\d{0,2})?)\s*:?\s*/;
+    // 別段療程的清單行（「Cefepime … 11/25-11/27 emp. … changed to Tazocin …」）也不當這段的理由
+    const LISTISH = /^\s*(?:[-‧•*>#.]+|\(?\d{1,2}[.)])?\s*[A-Za-z][\w/-]*[\s:(].{0,40}?(?:\d{1,2}\/\d{1,2}|\b\d{4})\s*[-–~]/;
     for (const l of String(body || '').split('\n')) {
-      if (l.includes('|') || !has(l) || listed.has(l.trim())) continue;
+      if (l.includes('|') || !has(l) || listed.has(l.trim()) || LISTISH.test(l)) continue;
       // 行首的日期留著（Course 那種一天一行），句子只取提到這個藥的那句：「;」「。」或句點後接大寫字母處切開
       const dm = l.match(DATE);
       const rest = dm ? l.slice(dm[0].length) : l;
@@ -703,8 +778,8 @@ const PNW_HANDOFF_CORE = (() => {
         if (!has(c) || !REASON.test(c) || /[?？]/.test(c)) continue;
         const t = c.replace(/^[\s.\-‧•*>#]+/, '').replace(/\.\s*$/, '').trim();
         if (!t) continue;
-        const s = (dm ? `${dm[1]} ` : '') + t;
-        hit = s.length > 90 ? s.slice(0, 89) + '…' : s;
+        const s = tidyWhy((dm ? `${dm[1]} ` : '') + t);
+        if (s) hit = s;
       }
     }
     return hit ? `| ${hit}` : '';

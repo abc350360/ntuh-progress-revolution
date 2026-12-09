@@ -84,12 +84,21 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.9.14（2026-12-09）Abx 理由先翻 assessment 的抗生素清單；入摘的醫院與醫師名字保留：
+  - **原本：** Abx 理由只看 note [Abx] 的「|」（使用者自己的寫法），沒有就從最新 note 找理由句。別人照顧的病人多半寫在 assessment 的抗生素清單，抓不到。
+  - **現在（`abxReason()`，兩個鈕都適用）：**
+    1. 先翻最新 note、Weekly／Off-service、筆記、入摘裡的抗生素清單行：藥名（商品名或學名）＋日期＋理由，例如「Tazocin 3000mg IF Q6H 11/28-11/30 emp. for HAP」「HD Brosym 1119-1202 def. wtAB」「Ceftriaxone emp. 11/29-12/07」「11/18-12/02 Ceftriaxone emp. for CAP/UTI」「11/28-30 Tazocin(Supecef意識差)」。清單上的開始日要和 HIS 那段療程差 2 天內，同一個藥用過幾次也能各自對上。沒寫日期的清單行（「Brosym emp for HAP」）只給這個藥最近的那段療程。理由從 emp／def／for／due to 開始取到句尾，箭頭或「換」後面的理由算下一個藥的。
+    2. 再來是 note [Abx] 的「|」。「|」後面只是劑量說明的（「based on piperacillin content」「tenofovir alafenamide」）不算。
+    3. 都沒有就照原本的方式，從最新 note 找理由句。別段療程的清單行不拿來當理由。
+    - 理由只留第一句，括號配好，最多 90 字。
+  - **入摘的醫院與醫師名字不再去識別化**（使用者：要知道之前在哪裡看誰，才好調病歷）。ChatGPT 指令也加上「醫院、診所與醫師名字照原文保留」。病歷號、身分證字號、病人姓名照舊換掉；「History taken by …」那行（寫入摘的住院醫師）照舊不送。
+  - 驗證：2026-12-09 經 Citrix 在 11D 病房清單注入 `dist/pn-handoff.console.js`，30 位病人唯讀跑全病房交班單的 Abx 欄，168 列抗生素有 116 列帶理由，逐床對過 survey（每位病人提到抗生素的每一行）。沒有送 ChatGPT、沒有貼進 Sheet，Tampermonkey 還是 v0.9.12。
 - v0.9.13（2026-12-09）「交班複製」改用全病房交班單的整理（自己的病人）：
   - **原本：** 「交班複製」只抓每位勾選病人的最新一篇 note，貼給 Codex 照 `Documents/ChatGPT/交班單` 的規則改寫，Abx／Pathogen、Lab、Meds 都是 note 裡的文字，格式、縮寫、字型和全病房交班單不一樣。
   - **現在：** 「交班複製」和「全病房交班單」是同一套整理與面板（`ward.js` 拿掉，兩個鈕都在 `handoff.js`），只做勾選的病人。Abx／Pathogen、Lab（↑↓）、Meds（ATC 分類）、縮寫、貼進 Sheet 的格式（8pt、等寬字型、★↑↓ 上色）都和全病房一樣，不再經過 Codex。
   - **自己的病人多的部分：** Course 前面放入院前的 presentation：入摘的病史（`hpiOf()`）一律標「【入院前】」交給 ChatGPT（去識別）濃縮成 1–4 行，放在 timeline 最前面。入院兩週前的事件不略過，最多 40 筆。計畫與入摘的 P 段不截短。
   - **Abx 理由（兩個鈕都適用）：** 先用 note [Abx] 那一行「|」之後的字；沒寫的話，從 note 的計畫與 Course 找提到這個藥、有理由字眼（for、due to、escalate、→、DC…）的最後一句，連同那行開頭的日期（`abxReason()`）。「(1)… (2)…」待辦清單一項一項切開，有問號的（「DC Baktar?」）不算。
-  - **去識別：** 入摘病史的「History taken by …, revised by …」那行不送；病史裡「Dr. Yao」這種醫師英文姓名換成「Dr. X」。
+  - **去識別：** 入摘病史的「History taken by …, revised by …」那行不送；病史裡醫師英文姓名換成「Dr. X」（v0.9.14 起保留醫院與醫師名字）。
   - 驗證：2026-12-09 經 Citrix 在 11D 病房清單注入 `dist/pn-handoff.console.js`，對 5 位（4 位自己的病人加 22-01）唯讀跑 `build(d, { mine: true })` 與全病房版比對：F／G／H 欄完全相同、計畫相同；Course 都轉成等 ChatGPT（入摘病史有送）；ChatGPT 指令裡沒有病人姓名與醫師署名。**沒有實際送 ChatGPT、沒有貼進 Sheet，Tampermonkey 還是 v0.9.12。**
 - v0.9.12（2026-12-09）Lab 高低標記與 [Meds] 分類標題：
   - **參考值跟著值一起排序：** 檢驗整理把報告頁（新的在上）的值照時間重排時，參考值（`STORE_META`）沒有一起搬。只有部分日期有抽的項目（ALP、GGT、ALT、PT/INR、D-dimer、NT-proBNP…）參考值留在舊位置，高低判定拿不到參考值，就退回內建範圍；內建沒有的項目整個不標。22-01 的 ALP 179/167（34-104）、GGT 113/119（9~64）、ALT 100/80（0~41）原本都沒有 ↑。`vendor/lab-summary.user.js` 的 `sortByDate()` 現在連參考值一起搬。

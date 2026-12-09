@@ -102,7 +102,8 @@ t('交班單 HTML：Sheet 剪貼簿格式、換行用真的換行字元、表格
 
 t('ChatGPT：去識別、指令、回覆切回各病人', () => {
   assert.strictEqual(C.deidentify('王小明 A123456789 chart 1234567 on 2026/11/12', ['王小明']), '病人 <ID> chart <No> on 2026/11/12');
-  assert.strictEqual(C.deidentify('brought to Family medicine Dr. Yao OPD; seen by Dr Mei-Ling Chen', []), 'brought to Family medicine Dr. X OPD; seen by Dr. X');
+  // 醫院與醫師名字保留（使用者要知道之前在哪裡看誰）
+  assert.strictEqual(C.deidentify('brought to Family medicine Dr. Wang OPD at 某某醫院', []), 'brought to Family medicine Dr. Wang OPD at 某某醫院');
   const pr = C.prompt([{ key: 'P01', text: 'After admission...' }]);
   assert.ok(pr.includes('### P01\nAfter admission...'));
   const got = C.parseReply('好的：\n### P01\n- 11/26 CT\n* 11/27 Admitted\n\n### P02\n- ??/?? Fever\n說明文字');
@@ -344,6 +345,55 @@ t('Abx 理由：先用 note [Abx] 的「|」，沒有再從計畫／Course 找�
   // 待辦清單裡帶問號的項目不是理由；同一行的其他項目切開來看
   assert.strictEqual(C.abxReason('', '12/10 check: (1)BiPAP休3hr? (2)CVC換PICC? (4)DC Baktar? (5)pursue adrenal profile', ['Baktar']), '');
   assert.strictEqual(C.abxReason('', '1209 Fever, DC brosym for no infection sign', ['Brosym']), '| 1209 Fever, DC brosym for no infection sign');
+});
+
+t('Abx 理由：assessment／筆記的抗生素清單（emp./def./for）先抓，同藥多段靠開始日對', () => {
+  const now = new Date(2026, 11, 9).getTime();
+  const at = (m, d) => new Date(2026, m - 1, d, 10).getTime();
+  const ap = [
+    '#. HAP',
+    '- Cefepime 2000mg IF QD 11/25-11/27 emp. for HAP D/C and changed to Tazocin due to suspected encephalopathy',
+    '- Tazocin 3000mg IF Q6H 11/28-11/30 emp. for HAP',
+    '- HD Brosym 1119-1202 def. wtAB',
+    '- Brosym 1204- emp.',
+    '. Ceftriaxone emp. 11/29-12/07',
+    '. 11/18-12/02 Clarithromycin emp. for CAP/UTI',
+    '1. Diflucan 12/03-(12/13) def. 11/27 U/C: Candida albicans',
+    '. Cefuroxime 11/23-12/03 completed',
+  ].join('\n');
+  const R = (keys, m, d, texts) => C.abxReason('', ap, keys, { start: at(m, d), now, texts });
+  assert.strictEqual(R(['Maxipime', 'Cefepime'], 11, 25), '| emp. for HAP D/C and changed to Tazocin due to suspected encephalopathy');
+  assert.strictEqual(R(['Tazocin', 'Piperacillin'], 11, 28), '| emp. for HAP');
+  // 同一個藥兩段：各對各的開始日
+  assert.strictEqual(R(['Brosym', 'Cefoperazone'], 11, 19), '| def. wtAB');
+  assert.strictEqual(R(['Brosym', 'Cefoperazone'], 12, 4), '| emp.');
+  assert.strictEqual(R(['Rocephin', 'Ceftriaxone'], 11, 29), '| emp.');
+  assert.strictEqual(R(['Klaricid', 'Clarithromycin'], 11, 18), '| emp. for CAP/UTI');
+  assert.strictEqual(R(['Diflucan', 'Fluconazole'], 12, 3), '| def. 11/27 U/C: Candida albicans');
+  // 清單上的日期對不到 HIS 這段療程就不用
+  assert.strictEqual(R(['Tazocin', 'Piperacillin'], 12, 8), '');
+  assert.strictEqual(R(['Cefuroxime'], 11, 23), '');
+  // 筆記的寫法
+  assert.strictEqual(R(['Tazocin', 'Piperacillin'], 11, 28, ['']), '| emp. for HAP');
+  assert.strictEqual(C.abxReason('', '', ['Tazocin'], { start: at(11, 28), now, texts: ['抗生素歷程\n11/28-30 Tazocin(Supecef意識差)'] }), '| Supecef意識差');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(12, 5), now, texts: ['Brosym: 12/05- emp.'] }), '| emp.');
+  // 括號裡的日期、拖到下一句的敘述
+  assert.strictEqual(C.abxReason('', '', ['Tazocin'], { start: at(10, 16), now, texts: ['Tazocin (10/16-10/17) → Brosym (10/17-10/24) due to diarrhea)'] }), '');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(10, 17), now, texts: ['Tazocin (10/16-10/17) → Brosym (10/17-10/24) due to diarrhea)'] }), '| due to diarrhea');
+  assert.strictEqual(C.abxReason('', '', ['Flumarin'], { start: at(11, 26), now, texts: ['Flumarin was started on 11/26 due to fever (38.8°C), with subsequent defervescence. Bronchodilator was given.'] }), '| due to fever (38.8°C)');
+  assert.strictEqual(C.abxReason('', '', ['Mepem'], { start: at(11, 8), now, texts: ['Mepem 11/08-11/11 def. PsA with CTX-M. Then shift.'] }), '| def. PsA with CTX-M');
+  // 「換」後面的理由是下一個藥的；沒寫日期的清單行只給最近那段療程
+  assert.strictEqual(C.abxReason('', '', ['Tazocin'], { start: at(10, 16), now, texts: ['> Tazocin (10/17 換 Brosym due to diarrhea)'] }), '| 換 Brosym due to diarrhea');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(10, 17), now, latest: false, texts: ['- Brosym emp for HAP'] }), '');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(10, 17), now, latest: false, texts: ['> Tazocin (10/17 換 Brosym due to diarrhea)'] }), '| due to diarrhea');
+  assert.strictEqual(C.abxReason('', '', ['Brosym'], { start: at(11, 20), now, texts: ['- Brosym emp for HAP'] }), '| emp for HAP');
+  assert.strictEqual(C.abxReason('', 'CVC-related infection (S. capitis) > CVC replacement, Targocid', ['Targocid']), '| CVC-related infection (S. capitis) > CVC replacement, Targocid');
+  assert.strictEqual(C.abxReason('', '12/9 Ceftriaxone, shift to Cefepime (12/9-', ['Cefepime']), '| 12/9 Ceftriaxone, shift to Cefepime');
+  // [Abx] 的「|」後面只是劑量說明就不算
+  assert.strictEqual(C.abxReason('Tazocin 2000 mg IF Q6H | based on piperacillin content\nVemlidy 1 tab | tenofovir alafenamide', '', ['Tazocin']), '');
+  assert.strictEqual(C.abxReason('Tazocin 2000 mg IF Q6H | based on piperacillin content\nVemlidy 1 tab | tenofovir alafenamide', '', ['Vemlidy']), '');
+  // 沒寫日期的清單行：藥名要在行首
+  assert.strictEqual(C.abxReason('', 'Doxycycline for Mycoplasma Ag +', ['Doxycycline'], { start: at(11, 29), now }), '| for Mycoplasma Ag +');
 });
 
 t('入摘病史：去掉 History taken by 那行與 Present illness 標題', () => {

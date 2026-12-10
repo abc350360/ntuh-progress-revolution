@@ -1,7 +1,7 @@
 // 病房清單（OpenWard.aspx）的「全病房交班單」：勾好的病人（沒勾就全部）逐一讀 HIS，整理成格式統一的交班單，
 // 複製成 Google Sheet 可以直接貼上的表格（每位一列、A–H 八欄）。只讀資料，不寫病歷。
 // 欄位照使用者 2026/12 交班單的 12/04 版：A 基本資料、B 診斷、C Course、D Condition／影像／其他檢查、E 住院計畫、
-// F Abx／Pathogen、G Lab、H Meds。每位病人的 Course 都另外產生 ChatGPT 指令（去識別），改寫成中英混寫的 timeline
+// F Abx／Pathogen、G Lab、H Meds。每位病人的 Course 都另外產生 ChatGPT 指令（去識別），濃縮成言簡意賅的 timeline
 // （只有敘述的順便轉成條列）；回覆貼回來後依內容雜湊記在這台電腦，同一段 course 下次不用再送。
 (() => {
   'use strict';
@@ -16,7 +16,9 @@
   const hm = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
   const fin = Number.isFinite;
   const SESSION = new URLSearchParams(location.search).get('SESSION') || '';
-  const CACHE = 'pnw.handoff.course';
+  // v0.9.18 換名字：v0.9.17 逐日改寫（又長又雜）的暫存不再用
+  const CACHE = 'pnw.handoff.course2';
+  try { localStorage.removeItem('pnw.handoff.course'); } catch (e) { /* 刪不掉就算了 */ }
   const CACHE_TTL = 60 * DAY;
 
   /* ---------- 病人清單 ---------- */
@@ -60,15 +62,18 @@
   /* ---------- 一位病人 ---------- */
   const STRUCT = ['progress', 'weekly', 'onservice', 'offservice'];
   const settle = async (p) => { try { return { v: await p }; } catch (e) { return { err: (e && e.message) || String(e) }; } };
-  async function collect(p) {
-    const S = HIS.sources({ ...p, ward: p.ward });
-    const now = (+new Date());
-    const admMs = HIS.tsOf(p.adm + ' 00:00');
-    const labDays = fin(admMs) ? Math.min(45, Math.max(14, Math.ceil((now - admMs) / DAY) + 2)) : 14;
-    const [notes, nb, labs, abx, mar, pacs, pacsList, tubes, vit, diet, orders, pending] = await Promise.all([
-      settle(S.notes(30)), settle(S.notebooks()), settle(S.labs(labDays)), settle(S.abx()), settle(S.mar(now)), settle(S.pacs()), settle(S.pacsList(21)),
-      settle(S.tubes()), settle(S.vitalsOuter()), settle(S.diet()), settle(S.orders()), settle(S.pending()),
-    ]);
+  const REST = ['labs', 'abx', 'mar', 'pacs', 'pacsList', 'tubes', 'vit', 'diet', 'orders', 'pending'];
+  // 分兩段讀（使用者 2026-12-10：「交班複製」點了要很久）。第一段只讀 note 與筆記，Course 的 ChatGPT 指令就能先複製；
+  // 檢驗、用藥、影像這些慢的放第二段，等 ChatGPT 回覆的時候在背景讀
+  const baseOf = (p) => {
+    const d = { p, S: HIS.sources({ ...p, ward: p.ward }), now: (+new Date()), admMs: HIS.tsOf(p.adm + ' 00:00'), took: {} };
+    for (const k of REST) d[k] = {};
+    return d;
+  };
+  async function collectNotes(p, d = baseOf(p)) {
+    const t0 = performance.now();
+    const { S } = d;
+    const [notes, nb] = await Promise.all([settle(S.notes(30)), settle(S.notebooks())]);
     const list = notes.v || [];
     const pick = (f) => list.find(f);
     const latestStruct = pick((n) => STRUCT.includes(n.type));
@@ -78,8 +83,17 @@
     const want = [...new Set([latestStruct, latestFree, latestBrief, adm].filter(Boolean))];
     const parts = new Map();
     await Promise.all(want.map(async (n) => { const r = await settle(S.noteParts(n)); parts.set(n, r.v || { content: '', brief: '', pap: [], err: r.err }); }));
-    return { p, now, admMs, notes, nb, labs, abx, mar, pacs, pacsList, tubes, vit, diet, orders, pending, latestStruct, latestFree, latestBrief, adm, parts };
+    d.took.notes = performance.now() - t0;
+    return Object.assign(d, { notes, nb, latestStruct, latestFree, latestBrief, adm, parts });
   }
+  async function collectRest(d, keys = REST) {
+    const { S, now, admMs } = d;
+    const labDays = fin(admMs) ? Math.min(45, Math.max(14, Math.ceil((now - admMs) / DAY) + 2)) : 14;
+    const ask = { labs: () => S.labs(labDays), abx: () => S.abx(), mar: () => S.mar(now), pacs: () => S.pacs(), pacsList: () => S.pacsList(21), tubes: () => S.tubes(), vit: () => S.vitalsOuter(), diet: () => S.diet(), orders: () => S.orders(), pending: () => S.pending() };
+    await Promise.all(keys.map(async (k) => { const t0 = performance.now(); d[k] = await settle(ask[k]()); d.took[k] = performance.now() - t0; }));
+    return d;
+  }
+  const collect = async (p) => collectRest(await collectNotes(p));
 
   /* ---------- 整理成八欄 ---------- */
   const dayNo = (start, now) => Math.round((HIS.dayStart(now) - HIS.dayStart(start)) / DAY) + 1;
@@ -241,7 +255,8 @@
     // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
     // 病原各行也換縮寫（K. pneumoniae → Kp、P. aeruginosa → PsA）；上面的 Abx 表不動，免得對不齊
     const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${C.abbreviate(dedupe(e.res))}`);
-    const colF = join(sec('Abx', abxText || (d.abx.err ? '' : '-')), sec('Pathogen', patho.join('\n')));
+    const abxSec = sec('Abx', abxText || (d.abx.err ? '' : '-'));
+    const colF = join(abxSec, sec('Pathogen', patho.join('\n')));
 
     /* G：Lab */
     // 整天還沒出結果的 pending／rejected／not collected 只留近 7 天（使用者 2026-12-08：Lab pending 留一週）
@@ -272,7 +287,7 @@
     // 檢驗對帳：每個檢體單號都要有去處；對不上的、帳本沒建起來的，都列出來（不猜）
     const audit = d.ledger ? d.ledger.audit.map((a) => `No ${a.no} ${a.dept}：${a.msg}`) : (d.labs.v ? ['檢驗帳本沒有建立，Pathogen 與 pending 可能不完整'] : []);
     if (pnRes && pnRes.warn) audit.push(...pnRes.warn);
-    return { mine, cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+    return { mine, abx: abxSec, labOk: !!pnRes, nutri: C.nutriLines(today.filter(isNutri)), cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
   }
   // 檢驗整理的結構化資料（工作畫面 Lab 表格上色用的同一份）：欄名＋抽血日＋值 → 'hi'｜'lo'｜null
   function labLevel(d) {
@@ -317,8 +332,8 @@
   }
   // 全病房：入院兩週前的事件略過、最多 30 筆；自己的病人：入院前的 presentation 要留，不略過、最多 40 筆
   const span = (r) => (r.mine ? [NaN, 40] : [r.admMs, 30]);
-  // 送 ChatGPT 的內容（使用者 2026-12-09：每位病人的 course 都改寫成中英混寫）：敘述照舊，
-  // 腳本整理好的 timeline 放在「【timeline】」底下，請 ChatGPT 逐日改寫、和敘述合成一份
+  // 送 ChatGPT 的內容（每位病人的 course 都請 ChatGPT 濃縮）：敘述照舊，
+  // 腳本整理好的 timeline 放在「【timeline】」底下，請 ChatGPT 和敘述合成一份
   function gptInput(r) {
     const tl = C.courseText(r.scriptEs, ...span(r)).split('\n').filter((l) => /^- /.test(l)).join('\n');
     return [r.narrative, tl && `【timeline】\n${tl}`].filter(Boolean).join('\n\n');
@@ -334,7 +349,7 @@
       let text = C.courseText(C.entriesFromCourse(hit.text, now), ...span(r));
       const skip = script.match(/^（略：[^\n]*）/);
       if (skip && !/^（略：/.test(text)) text = `${skip[0]}\n${text}`;
-      return { text, how: 'gpt', missing: hit.missing || [] };
+      return { text, how: 'gpt' };
     }
     if (!r.narrative) return { text: script, how: 'script' };
     return { text: (r.scriptEs.length ? script + '\n' : '') + '（以下敘述尚未轉成 timeline）\n' + r.narrative.slice(0, 3000), how: 'pending' };
@@ -359,7 +374,7 @@
   }
   const panel = document.createElement('div');
   panel.id = 'pnw-ho-panel'; panel.hidden = true;
-  panel.style.cssText = 'position:fixed;left:12px;bottom:146px;z-index:2147483000;width:460px;max-height:70vh;overflow:auto;padding:12px;border:1px solid #0b6676;border-radius:8px;background:#f6fafb;color:#10262c;font:13px/1.5 "Segoe UI","Microsoft JhengHei UI",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)';
+  panel.style.cssText = 'position:fixed;left:12px;bottom:186px;z-index:2147483000;width:460px;max-height:70vh;overflow:auto;padding:12px;border:1px solid #0b6676;border-radius:8px;background:#f6fafb;color:#10262c;font:13px/1.5 "Segoe UI","Microsoft JhengHei UI",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)';
   // state：面板目前顯示的那一份；states：兩個鈕各自最近一次的結果
   let state = null, busy = false;
   const states = { all: null, mine: null };
@@ -399,7 +414,7 @@
     for (const r of state.rows) {
       const input = r.res && gptInput(r.res);
       if (!input || !got[r.key]) continue;
-      c[C.hash(input)] = { at: (+new Date()), text: got[r.key], missing: C.missingDates(input, got[r.key]) };
+      c[C.hash(input)] = { at: (+new Date()), text: got[r.key] };
       n++;
     }
     cacheSet(c);
@@ -420,25 +435,30 @@
     const rows = state.rows, gpt = needGpt();
     const bad = rows.filter((r) => !r.res).length;
     const audited = rows.filter((r) => r.res && r.res.audit.length);
-    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}（還沒改寫）` : c === 'gpt' ? 'course：ChatGPT 改寫（暫存）' : c === 'pending' ? 'course：只有敘述，等 ChatGPT' : 'course：沒有找到'; };
+    const how = (r) => { if (!r.res) return '⚠ 讀取失敗'; const c = courseOf(r.res).how; return c === 'script' ? `course：${r.res.tl.join('、') || '腳本'}（還沒濃縮）` : c === 'gpt' ? 'course：ChatGPT 濃縮（暫存）' : c === 'pending' ? 'course：只有敘述，等 ChatGPT' : 'course：沒有找到'; };
     const batches = gpt.length ? gptBatches() : [];
     const narr = gpt.filter((r) => courseOf(r.res).how === 'pending').length;
-    // ChatGPT 回覆少了【timeline】裡的日期：可能漏寫，提醒回頭看
-    const miss = rows.filter((r) => r.res && (courseOf(r.res).missing || []).length);
+    const left = state.loading ? rows.filter((r) => !r.full && !r.err).length : 0;
+    // 背景讀完會重畫面板：貼到一半的回覆與游標留著
+    const old = panel.querySelector('#pnw-ho-reply');
+    const keep = old && { v: old.value, a: old.selectionStart, b: old.selectionEnd, on: document.activeElement === old };
+    const sec1 = (ms) => `${(ms / 1000).toFixed(1)} 秒`;
+    const took = (r) => { const t = r.took; if (!t) return ''; const slow = Object.entries(t).filter(([k]) => k !== 'notes').sort((a, b) => b[1] - a[1]).slice(0, 3); return `；note ${sec1(t.notes)}${slow.length ? `，其他最慢的 ${slow.map(([k, v]) => `${k} ${sec1(v)}`).join('、')}` : ''}`; };
     panel.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>${MODES[state.mode].name}：${rows.length} 位</b><button type="button" data-act="close" style="border:0;background:none;font-size:16px;cursor:pointer" aria-label="關閉">×</button></div>
-      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 要請 ChatGPT 改寫成中英混寫${narr ? `（其中 ${narr} 位只有敘述，順便轉成 timeline）` : ''}：` : 'course 都已經改寫好。'}</p>
-      ${miss.length ? `<p style="margin:0 0 8px;color:#a33">⚠ ChatGPT 的回覆少了這幾天，可能漏寫：${miss.map((r) => esc(`${r.p.ward}-${r.p.room}-${r.p.bed} ${courseOf(r.res).missing.join('、')}`)).join('；')}</p>` : ''}
+      <p style="margin:0 0 8px">${bad ? `⚠ ${bad} 位讀取失敗。` : ''}${state.loading ? '' : audited.length ? `⚠ ${audited.length} 位的檢驗對帳有對不上的檢體（見下方「檢驗對帳」）。` : '檢驗對帳：每個檢體都有對上。'}${gpt.length ? `${gpt.length} 位的 course 要請 ChatGPT 濃縮${narr ? `（其中 ${narr} 位只有敘述）` : ''}：` : 'course 都已經濃縮好。'}</p>
       ${gpt.length ? `<ol style="margin:0 0 8px 18px;padding:0">
         <li>${batches.length > 1 ? `分 ${batches.length} 批（一次回太長 ChatGPT 會截斷），每批各自送出：` : ''}${batches.map((b, i) => `<button type="button" data-act="prompt" data-batch="${i}">複製 ChatGPT 指令${batches.length > 1 ? ` 第 ${i + 1} 批（${esc(b.keys[0])}–${esc(b.keys[b.keys.length - 1])}，${b.keys.length} 位）` : `（${b.keys.length} 位）`}，已去識別</button>`).join(' ')}，到 ChatGPT 貼上送出。</li>
         <li>複製 ChatGPT 的整段回覆，貼在下面，按「套用」（每批分開貼、或幾批的回覆接在一起貼都可以）。</li></ol>
         <textarea id="pnw-ho-reply" rows="5" style="width:100%;box-sizing:border-box;font:12px Consolas,monospace" placeholder="### P01&#10;- 11/26 ..."></textarea>
         <div style="margin:4px 0 10px"><button type="button" data-act="apply">套用</button> <span id="pnw-ho-msg"></span></div>` : ''}
-      <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600">複製交班單（${rows.length} 列）</button>
+      <div style="margin:6px 0 10px"><button type="button" data-act="copy" style="font-weight:600"${state.loading ? ' disabled' : ''}>${state.loading ? `檢驗、用藥、影像讀取中，還有 ${left} 位…` : `複製交班單（${rows.length} 列）`}</button>
         <span style="color:#4a6066">到 Google Sheet 點 A2，按 Ctrl+V 貼上（帶格式：8pt、靠上、自動換行，Abx／Lab／Meds 用等寬字型）。想沿用工作表原本的格式就按 Ctrl+Shift+V。經 Citrix 貼到院外的 Sheet 只會帶純文字：先把 A–H 欄設好格式（或複製前一天的分頁），再貼就會沿用。</span></div>
       ${audited.length ? `<details open><summary>檢驗對帳（${audited.length} 位）</summary><ul style="margin:4px 0 0 18px;padding:0">${audited.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(r.res.audit.join('；'))}</li>`).join('')}</ul></details>` : ''}
-      <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
+      <details><summary>每位病人的來源</summary><ul style="margin:4px 0 0 18px;padding:0">${rows.map((r) => `<li>${esc(`${r.p.ward}-${r.p.room}-${r.p.bed}`)}：${esc(how(r))}${r.res && r.res.latest ? `；最新 note ${esc(r.res.latest)}` : ''}${esc(took(r))}${r.res && r.res.errs.length ? `<br><span style="color:#a33">${esc(r.res.errs.join('；'))}</span>` : ''}${r.err ? `<br><span style="color:#a33">${esc(r.err)}</span>` : ''}</li>`).join('')}</ul></details>`;
     panel.hidden = false;
+    const ta = keep && panel.querySelector('#pnw-ho-reply');
+    if (ta) { ta.value = keep.v; if (keep.on) { ta.focus(); ta.setSelectionRange(keep.a, keep.b); } }
   }
   panel.addEventListener('click', async (e) => {
     const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
@@ -453,12 +473,15 @@
       return;
     }
     if (act === 'apply') {
-      const n = applyReply(panel.querySelector('#pnw-ho-reply').value);
+      const box = panel.querySelector('#pnw-ho-reply');
+      const n = applyReply(box.value);
+      if (n) box.value = '';
       render();
       msg(n ? `已套用 ${n} 位` : '回覆裡沒有找到「### P01」這種代號');
       return;
     }
     if (act === 'copy') {
+      if (state.loading) return;
       const rows = sheetRows();
       const ok = await copyText(C.tsv(rows), C.sheetHtml(rows));
       e.target.textContent = ok ? `已複製 ✓（${state.rows.length} 列）` : '複製失敗，再按一次';
@@ -466,7 +489,8 @@
   });
 
   for (const k of Object.keys(MODES)) btns[k].addEventListener('click', async () => {
-    if (busy) return;
+    // 背景還在讀：面板關掉了可以再打開，不重做
+    if (busy) { if (states[k] && (panel.hidden || state !== states[k])) { state = states[k]; render(); } return; }
     // 這個鈕做過、面板沒在顯示它的結果：打開上次的結果；面板正顯示它的結果時再按一次就重做
     if (states[k] && (panel.hidden || state !== states[k])) { state = states[k]; render(); return; }
     let pl;
@@ -477,32 +501,113 @@
     } else if (pl.list.length === pl.all && !confirm(`沒有勾選病人，要做全部 ${pl.all} 位嗎？大約需要 ${Math.ceil(pl.all * 6 / 60)} 分鐘。`)) return;
     await runAll(pl, k);
   });
+  const bedKey = (p) => [p.ward, p.room, p.bed].map((x) => (/^\d+$/.test(x) ? x.padStart(4, '0') : String(x).padStart(6, ' '))).join('-');
+  const sortBeds = (list) => list.slice().sort((a, b) => bedKey(a).localeCompare(bedKey(b)));
   async function runAll(pl, k = 'all') {
     const opt = { mine: MODES[k].mine };
     busy = true; panel.hidden = true;
-    const rows = pl.list.map((p, i) => ({ p, key: 'P' + pad2(i + 1) }));
-    const bedKey = (p) => [p.ward, p.room, p.bed].map((x) => (/^\d+$/.test(x) ? x.padStart(4, '0') : String(x).padStart(6, ' '))).join('-');
-    rows.sort((a, b) => bedKey(a.p).localeCompare(bedKey(b.p)));
-    rows.forEach((r, i) => { r.key = 'P' + pad2(i + 1); });
-    let next = 0, done = 0;
-    label(k, `交班單 0/${rows.length}…`);
+    const rows = sortBeds(pl.list).map((p, i) => ({ p, key: 'P' + pad2(i + 1) }));
     // 一次兩位，不要一次灌爆院內主機
+    const pool = async (list, what, job) => {
+      let next = 0, done = 0;
+      label(k, `${what} 0/${list.length}…`);
+      const work = async () => {
+        while (next < list.length) {
+          const r = list[next++];
+          try { await job(r); } catch (err) { r.res = null; r.err = (err && err.message) || String(err); console.warn('[pnw-handoff]', r.p.bed, err); }
+          label(k, `${what} ${++done}/${list.length}…`);
+        }
+      };
+      await Promise.all([work(), work()]);
+    };
+    states[k] = null;
+    // 第一段：note 與筆記。讀完就打開面板，可以先複製 ChatGPT 指令
+    await pool(rows, '讀 note', async (r) => { r.d = await collectNotes(r.p); r.took = r.d.took; r.res = build(r.d, opt); });
+    const st = state = states[k] = { mode: k, rows, loading: true, at: (+new Date()), headers: pl.headers };
+    render();
+    // 第二段：檢驗、用藥、影像…，在背景讀
+    await pool(rows.filter((r) => !r.err), '交班單', async (r) => {
+      r.res = build(await collectRest(r.d), opt); r.full = true; delete r.d;
+      const b = state === st && panel.querySelector('[data-act="copy"]');
+      if (b) b.textContent = `檢驗、用藥、影像讀取中，還有 ${rows.filter((x) => !x.full && !x.err).length} 位…`;
+    });
+    st.loading = false;
+    busy = false;
+    label(k, MODES[k].name);
+    if (state === st) render();
+    return st;
+  }
+
+  /* ---------- 「Codex 交班」 ---------- */
+  // 以前的「交班複製」（v0.9.13 之前的 ward.js，使用者 2026-12-10 要留著獨立一個鈕）：每位最新一篇 note 複製成一段文字，
+  // 貼給 Codex 照 Documents/ChatGPT/交班單 的規則更新 Sheet。只有 [Abx]、[Lab]、[Meds] 用這裡整理的，請 Codex 逐字貼
+  const CODEX_KEYS = ['labs', 'abx', 'mar', 'orders', 'pending'];
+  function codexText(d, r, latest) {
+    const p = d.p, bad = (...ks) => ks.filter((k) => d[k].err).map((k) => `${k}：${d[k].err}`).join('；');
+    const part = (head, body, err) => `【${head}】\n${err ? `⚠ 讀取失敗（${err}），這一段照 note 寫` : body || '（沒有資料）'}`;
+    const lab = r.cols[6];
+    const labWarn = bad('orders', 'pending');
+    const labErr = bad('labs') || (r.labOk ? '' : '檢驗整理不出來');
+    return [
+      `===== ${p.ward} ${p.room} ${p.bed} ${p.name} ${p.chart} 入院 ${p.adm} =====`,
+      part('F 欄 [Abx]', r.abx, bad('abx')),
+      part('G 欄 [Lab]', lab, labErr) + (labWarn && !labErr ? `\n⚠ ${labWarn}：pending／not collected 可能不完整` : ''),
+      part('H 欄 [Meds]', r.cols[7], bad('mar')) + (r.nutri.length ? `\n（點滴營養不列在 [Meds]，放 [Nutri]：${r.nutri.join('；')}）` : ''),
+      latest,
+    ].join('\n\n');
+  }
+  async function codexOne(p) {
+    const d = baseOf(p);
+    // note 與檢驗、用藥同時讀；醫囑、未發送是 [Lab] 的 pending 要用的
+    await Promise.all([collectNotes(p, d), collectRest(d, CODEX_KEYS)]);
+    const n = (d.notes.v || [])[0];
+    let latest;
+    if (d.notes.err) latest = `【最新 note】讀取失敗：${d.notes.err}`;
+    else if (!n) latest = '【最新 note】這次住院沒有 progress 類 note';
+    else { const f = await settle(d.S.noteFull(n)); latest = f.err ? `【最新 note】讀取失敗：${f.err}` : `【最新 note】${md(n.ms)} ${hm(n.ms)} ${n.title}\n${f.v}`; }
+    const r = build(d, { mine: true });
+    return { text: codexText(d, r, latest), bad: !!d.notes.err || CODEX_KEYS.some((k) => d[k].err) || /^【最新 note】讀取失敗/.test(latest) };
+  }
+  const codexHead = (n) => `以下是 ${n} 位病人的最新 note，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。
+每位病人的【F 欄 [Abx]】【G 欄 [Lab]】【H 欄 [Meds]】已經整理好：逐字貼進那一欄，取代那一欄原本的同一段，空格、換行、↑↓ 都照抄，不要改寫、重排、換縮寫或增減列（note 裡的同名段落不用；H 欄照貼、不用再加分隔線）。F 欄的 [Pathogen] 與其他欄位照交班單規則從 note 整理。標「⚠ 讀取失敗」的那一段才照 note 寫。`;
+  const cb = document.createElement('button');
+  cb.id = 'pnw-codex-btn'; cb.type = 'button'; cb.textContent = 'Codex 交班';
+  cb.title = '勾好自己的病人後按這裡：複製每位最新一篇 note，加上整理好的 [Abx]、[Lab]、[Meds]，到 Codex 貼上。只讀資料。';
+  cb.style.cssText = `${BTN_CSS};bottom:144px`;
+  let codexReady = '';
+  async function runCodex(list) {
+    const out = new Array(list.length);
+    let next = 0, done = 0, bad = 0;
+    cb.textContent = `Codex 交班 0/${list.length}…`;
     const work = async () => {
-      while (next < rows.length) {
-        const r = rows[next++];
-        try { r.res = build(await collect(r.p), opt); } catch (err) { r.err = (err && err.message) || String(err); console.warn('[pnw-handoff]', r.p.bed, err); }
-        label(k, `交班單 ${++done}/${rows.length}…`);
+      while (next < list.length) {
+        const i = next++, p = list[i];
+        try { const x = await codexOne(p); out[i] = x.text; if (x.bad) bad++; } catch (err) { bad++; out[i] = `===== ${p.ward} ${p.room} ${p.bed} ${p.name} ${p.chart} 入院 ${p.adm} =====\n⚠ 讀取失敗：${(err && err.message) || err}`; }
+        cb.textContent = `Codex 交班 ${++done}/${list.length}…`;
       }
     };
     await Promise.all([work(), work()]);
-    state = states[k] = { mode: k, rows, at: (+new Date()), headers: pl.headers };
-    busy = false;
-    label(k, MODES[k].name);
-    render();
-    return state;
+    return { text: `${codexHead(list.length)}\n\n${out.join('\n\n\n')}`, bad };
   }
+  cb.addEventListener('click', async () => {
+    // 抓完時瀏覽器不讓寫剪貼簿（要在按鈕的當下）：再按一次直接複製
+    if (codexReady) { const ok = await copyText(codexReady); cb.textContent = ok ? '已複製 ✓（再按重抓）' : '複製失敗，再按一次'; if (ok) codexReady = ''; return; }
+    if (busy) { if (!/…$/.test(cb.textContent)) { cb.textContent = '另一份還在讀，等一下'; setTimeout(() => { if (cb.textContent === '另一份還在讀，等一下') cb.textContent = 'Codex 交班'; }, 2500); } return; }
+    let pl;
+    try { pl = patients(); } catch (err) { alert(err.message); return; }
+    if (!pl.checked) { alert('還沒有勾選病人：先在清單勾自己的病人'); return; }
+    busy = true;
+    try {
+      const { text, bad } = await runCodex(sortBeds(pl.list));
+      const warn = bad ? `（${bad} 位有 ⚠）` : '';
+      if (await copyText(text)) cb.textContent = `已複製 ${pl.list.length} 位 ✓${warn}`;
+      else { codexReady = text; cb.textContent = `抓好了，按這裡複製（${pl.list.length} 位）${warn}`; }
+    } finally { busy = false; }
+  });
+  document.body.appendChild(cb);
+
   for (const b of Object.values(btns)) document.body.appendChild(b);
   document.body.appendChild(panel);
   // 除錯與院外測試用：run() 不問確認，直接做勾選的（沒勾就全部）病人；run('mine') 是交班複製
-  window.__pnwHandoff = { state: () => state, core: C, patients, collect, build, courseOf, run: (k = 'all') => runAll(patients(), k), prompt: () => (state ? gptPrompt() : ''), applyReply, sheetRows: () => (state ? sheetRows() : []) };
+  window.__pnwHandoff = { state: () => state, core: C, patients, collect, collectNotes, collectRest, build, courseOf, run: (k = 'all') => runAll(patients(), k), codex: () => runCodex(sortBeds(patients().list)), prompt: () => (state ? gptPrompt() : ''), applyReply, sheetRows: () => (state ? sheetRows() : []) };
 })();

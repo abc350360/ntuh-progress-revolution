@@ -115,16 +115,15 @@ t('ChatGPT：去識別、指令、回覆切回各病人', () => {
   assert.deepStrictEqual(es.map((e) => e.md), ['??/??', '11/20']);
 });
 
-t('ChatGPT：中英混寫的指令、分批、漏掉的日期', () => {
+t('ChatGPT：濃縮成言簡意賅的指令、分批', () => {
   const pr = C.prompt([{ key: 'P01', text: '【timeline】\n- 11/16 (v) try collar' }]);
-  assert.ok(/中英混寫/.test(pr) && /不刪內容/.test(pr) && /家屬意見/.test(pr) && /「\(\)」是還沒做/.test(pr));
-  const items = [{ key: 'P01', text: 'a'.repeat(6000) }, { key: 'P02', text: 'b'.repeat(6000) }, { key: 'P03', text: 'c'.repeat(3000) }, { key: 'P04', text: 'd'.repeat(12000) }];
+  assert.ok(/一眼看完/.test(pr) && /不要寫：/.test(pr) && /家屬的決定與意見/.test(pr) && !/不刪內容/.test(pr));
+  // 指令裡的範例不能被當成回覆的一位病人
+  assert.deepStrictEqual(Object.keys(C.parseReply(pr)), ['P01']);
+  assert.ok(pr.includes('```text') && pr.endsWith('### P01\n【timeline】\n- 11/16 (v) try collar'));
+  const items = [{ key: 'P01', text: 'a'.repeat(15000) }, { key: 'P02', text: 'b'.repeat(15000) }, { key: 'P03', text: 'c'.repeat(8000) }, { key: 'P04', text: 'd'.repeat(30000) }];
   assert.deepStrictEqual(C.prompts(items).map((b) => b.keys), [['P01'], ['P02', 'P03'], ['P04']]);
   assert.ok(C.prompts(items)[1].text.includes('### P02\n') && C.prompts(items)[1].text.includes('### P03\n'));
-  const input = '【入院前】\n12/01 ER\n\n【timeline】\n- 11/13 a\n- 11/14 b\n- 11/15 c\n- 11/20 d\n- 12/01 e';
-  // 11/14–11/15 的範圍涵蓋 11/15；11/20 沒寫到
-  assert.deepStrictEqual(C.missingDates(input, '- ??/?? ER\n- 11/13 A\n- 11/14–11/15 B C\n- 12/01 E'), ['11/20']);
-  assert.deepStrictEqual(C.missingDates('沒有 timeline 的敘述 11/20', '- 11/21 x'), []);
 });
 
 t('course：同一天併成一行、行內分隔線', () => {

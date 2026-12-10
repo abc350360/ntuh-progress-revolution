@@ -164,13 +164,17 @@ const PNW_HIS = (() => {
       const rows = [...t.querySelectorAll('tr[caseseqno]')].filter((r) => r.getAttribute('caseseqno'));
       if (rows.some((r) => r.getAttribute('accountno') !== String(P.acct))) throw new Error('筆記清單與病人不符，已丟棄');
       const out = [];
-      for (const r of rows) {
+      // 一次讀 3 則（每個請求都帶病人識別與筆記編號，不會拿錯）
+      let k = 0;
+      const work = async () => { while (k < rows.length) {
+        const i = k++, r = rows[i];
         const cells = [...r.querySelectorAll('td')].filter((c) => !/display:\s*none/i.test(c.getAttribute('style') || '')).map(txt).filter(Boolean);
         const n = { seq: r.getAttribute('caseseqno'), ver: r.getAttribute('version'), rawType: r.getAttribute('notetype') || 'blank', title: cells[cells.length - 1] || '', ms: tsOf(r.getAttribute('insertdatetime')) };
         const c = await postJson(SVC + 'Notes.asmx/GetNoteContent', { jsonstring: JSON.stringify({ AccountIdse: P.acct, CaseSeqNo: n.seq, Version: n.ver, StrInDate: P.adm ? P.adm + ' 00:00' : '', HospCode: 'T0', EmpNo: '', Status: '' }), notetype: n.rawType });
         n.text = [dec(c && c.Content), dec(c && c.BriefSummary)].filter((s) => s.trim()).join('\n\n').replace(/\r/g, '');
-        out.push(n);
-      }
+        out[i] = n;
+      } };
+      await Promise.all([work(), work(), work()]);
       return out.sort((a, b) => b.ms - a.ms);
     }
     /** 飲食：Ward/DoctorDietMain.aspx 的現行供餐醫令（和 ntuh-progress-writer 的 batch.js 同一套） */

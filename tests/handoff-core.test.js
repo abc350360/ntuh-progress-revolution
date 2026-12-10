@@ -444,6 +444,25 @@ t('Abx 理由：最後翻筆記的 Course，行首日期要落在這段療程裡
   assert.strictEqual(C.abxReason('', '', ['Brosym'], { course: ['Tazocin 換 Brosym due to diarrhea'], start: at(11, 20), now }), '| Tazocin 換 Brosym due to diarrhea');
 });
 
+t('給氧判讀：裝置以紀錄為準，只有數字時用當時的常規給氧醫囑，都沒有就不猜', () => {
+  const h = (x) => x * 3600e3;
+  const ord = C.o2Orders([
+    { ms: h(1), name: 'On O2 nasal cannula 特殊醫囑 2 L/min', act: '新增' },
+    { ms: h(10), name: 'On O2 nasal cannula 特殊醫囑 2 L/min', act: '刪除' },
+    { ms: h(10), name: 'HFNC 特殊醫囑', act: '新增' },          // 開頭不是 On／O2 的不收
+    { ms: h(12), name: 'On O2 mask 特殊醫囑 6 L/min Frequency: PRN', act: '新增' },
+  ]);
+  assert.deepStrictEqual(ord.map((o) => [o.txt, o.b && o.b / 3600e3]), [['N/C 2L', 10], ['Mask 6L PRN', null]]);
+  const f = (t, o2) => { const r = C.o2Of({ t: h(t), o2 }, ord); return [r.txt, r.from]; };
+  assert.deepStrictEqual(f(5, '1.0L Cannula'), ['N/C 1L', '紀錄']);
+  assert.deepStrictEqual(f(5, '3L'), ['N/C 3L', '醫囑']);
+  assert.deepStrictEqual(f(11, '3L'), ['3L', '']);                // 醫囑已刪
+  assert.deepStrictEqual(f(13, '3L'), ['3L', '']);                // PRN 的不拿來補
+  assert.deepStrictEqual(f(13, '40% 40L'), ['HFNC 40% 40L', '流量']);
+  assert.deepStrictEqual(C.o2Of({ t: h(5), o2: '' }, ord).txt, 'RA');
+  assert.deepStrictEqual(C.o2Of({ t: h(5), o2: '2L' }).txt, '2L'); // 沒給醫囑
+});
+
 t('入摘病史：去掉 History taken by 那行與 Present illness 標題', () => {
   const adm = '病史(Brief History)\nHistory taken by M6甲, revised by Y2乙\n\n【Present illness】\nThis is a 80-year-old male.\nFever since 12/04.\n個人史(Personal History)\nnil';
   assert.strictEqual(C.hpiOf(adm), 'This is a 80-year-old male.\nFever since 12/04.');

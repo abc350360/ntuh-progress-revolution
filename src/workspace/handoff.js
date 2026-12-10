@@ -109,6 +109,20 @@
   // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
   const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
 
+  // 最近一筆 SpO2 的給氧：{ short: 'N/C 2L', long: 加上裝置從哪裡來的說明 }。裝置以紀錄為準，紀錄只有數字時用當時的給氧醫囑補，
+  // 都沒有就寫沒記錄，不猜（判讀和工作畫面的給氧列同一份）
+  function o2Info(vO, items, noOrders) {
+    if (!vO) return { short: '', long: '' };
+    const orders = C.o2Orders(items), raw = o2Text(vO.o2);
+    if (!raw) {
+      const o = C.o2OrderMain(orders, vO.t);
+      return o && !o.prn ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${noOrders ? '，醫囑沒讀到' : ''}）` };
+    }
+    const s = C.o2Of({ t: vO.t, o2: raw }, orders);
+    const why = s.from === '醫囑' ? '（裝置依醫囑）' : s.from === '流量' ? '（依流量推測）' : s.on && !s.dev && /\d/.test(s.txt) ? `（裝置沒記錄${noOrders ? '，醫囑沒讀到' : ''}）` : '';
+    return { short: s.txt, long: s.txt + why };
+  }
+
   function noteBlob(d, n) {
     const x = n && d.parts.get(n);
     if (!x) return { problem: '', ap: '', plan: '', content: '', brief: '' };
@@ -183,12 +197,16 @@
     const day24 = vits.filter((x) => x.t > now - DAY && x.temp);
     const tmax = day24.length ? Math.max(...day24.map((x) => x.temp)) : null;
     const at = (x) => `(${md(x.t)} ${hm(x.t)})`;
-    const vs = [
+    // SpO2 那一行括號裡的給氧：交班單照紀錄原文；Codex 交班寫成裝置＋設定（見 o2Info）
+    const vsLines = (o2) => [
       vT && [vT.temp != null && `T ${vT.temp}`, vT.hr && `P ${vT.hr}`, vT.rr && `R ${vT.rr}`].filter(Boolean).join(' ') + ' ' + at(vT),
       vB && `BP ${vB.sys}/${vB.dia}${vB.map ? ` (${vB.map})` : ''} ${vB === vT ? '' : at(vB)}`.trim(),
-      vO && `SpO2 ${vO.spo2}%${o2Text(vO.o2) ? ` (${o2Text(vO.o2)})` : ''} ${vO === vT || vO === vB ? '' : at(vO)}`.trim(),
+      vO && `SpO2 ${vO.spo2}%${o2 ? ` (${o2})` : ''} ${vO === vT || vO === vB ? '' : at(vO)}`.trim(),
       tmax != null && tmax >= 37.5 ? `Tmax(24h) ${tmax}` : '',
     ].filter(Boolean).join('\n');
+    const vs = vsLines(vO && o2Text(vO.o2));
+    const o2 = o2Info(vO, d.orders.v && d.orders.v.items, !!d.orders.err);
+    const codexVs = join(sec('V/S', vsLines(o2.short)), sec('O2', vO ? `${o2.long} ${at(vO)}，SpO2 ${vO.spo2}%` : ''));
     const lastO2 = [...(d.vit.v || [])].reverse().find((x) => o2Text(x.o2));
     const today = (d.mar.v && d.mar.v.today) || [];
     const vaso = today.filter(isVaso);
@@ -287,7 +305,7 @@
     // 檢驗對帳：每個檢體單號都要有去處；對不上的、帳本沒建起來的，都列出來（不猜）
     const audit = d.ledger ? d.ledger.audit.map((a) => `No ${a.no} ${a.dept}：${a.msg}`) : (d.labs.v ? ['檢驗帳本沒有建立，Pathogen 與 pending 可能不完整'] : []);
     if (pnRes && pnRes.warn) audit.push(...pnRes.warn);
-    return { mine, abx: abxSec, labOk: !!pnRes, nutri: C.nutriLines(today.filter(isNutri)), cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+    return { mine, codexVs, abx: abxSec, labOk: !!pnRes, nutri: C.nutriLines(today.filter(isNutri)), cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
   }
   // 檢驗整理的結構化資料（工作畫面 Lab 表格上色用的同一份）：欄名＋抽血日＋值 → 'hi'｜'lo'｜null
   function labLevel(d) {
@@ -540,8 +558,9 @@
 
   /* ---------- 「Codex 交班」 ---------- */
   // 以前的「交班複製」（v0.9.13 之前的 ward.js，使用者 2026-12-10 要留著獨立一個鈕）：每位最新一篇 note 複製成一段文字，
-  // 貼給 Codex 照 Documents/ChatGPT/交班單 的規則更新 Sheet。只有 [Abx]、[Lab]、[Meds] 用這裡整理的，請 Codex 逐字貼
-  const CODEX_KEYS = ['labs', 'abx', 'mar', 'orders', 'pending'];
+  // 貼給 Codex 照 Documents/ChatGPT/交班單 的規則更新 Sheet。[V/S]、[O2]、[Abx]、[Lab]、[Meds] 用這裡整理的，
+  // 請 Codex 逐字貼（使用者 2026-12-10 加上 [V/S]、[O2]，以及字型與上色）。醫囑除了 [Lab] 的 pending，也用來補給氧的裝置
+  const CODEX_KEYS = ['vit', 'labs', 'abx', 'mar', 'orders', 'pending'];
   function codexText(d, r, latest) {
     const p = d.p, bad = (...ks) => ks.filter((k) => d[k].err).map((k) => `${k}：${d[k].err}`).join('；');
     const part = (head, body, err) => `【${head}】\n${err ? `⚠ 讀取失敗（${err}），這一段照 note 寫` : body || '（沒有資料）'}`;
@@ -550,6 +569,7 @@
     const labErr = bad('labs') || (r.labOk ? '' : '檢驗整理不出來');
     return [
       `===== ${p.ward} ${p.room} ${p.bed} ${p.name} ${p.chart} 入院 ${p.adm} =====`,
+      part('D 欄 [V/S]、[O2]', r.codexVs, bad('vit')),
       part('F 欄 [Abx]', r.abx, bad('abx')),
       part('G 欄 [Lab]', lab, labErr) + (labWarn && !labErr ? `\n⚠ ${labWarn}：pending／not collected 可能不完整` : ''),
       part('H 欄 [Meds]', r.cols[7], bad('mar')) + (r.nutri.length ? `\n（點滴營養不列在 [Meds]，放 [Nutri]：${r.nutri.join('；')}）` : ''),
@@ -569,10 +589,11 @@
     return { text: codexText(d, r, latest), bad: !!d.notes.err || CODEX_KEYS.some((k) => d[k].err) || /^【最新 note】讀取失敗/.test(latest) };
   }
   const codexHead = (n) => `以下是 ${n} 位病人的最新 note，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。
-每位病人的【F 欄 [Abx]】【G 欄 [Lab]】【H 欄 [Meds]】已經整理好：逐字貼進那一欄，取代那一欄原本的同一段，空格、換行、↑↓ 都照抄，不要改寫、重排、換縮寫或增減列（note 裡的同名段落不用；H 欄照貼、不用再加分隔線）。F 欄的 [Pathogen] 與其他欄位照交班單規則從 note 整理。標「⚠ 讀取失敗」的那一段才照 note 寫。`;
+每位病人的【D 欄 [V/S]、[O2]】【F 欄 [Abx]】【G 欄 [Lab]】【H 欄 [Meds]】已經整理好：逐字貼進那一欄，取代那一欄原本的同一段，空格、換行都照抄，不要改寫、重排、換縮寫或增減列（note 裡的同名段落不用；D 欄其他小節保留、照 note 更新；H 欄照貼、不用再加分隔線）。F 欄的 [Pathogen] 與其他欄位照交班單規則從 note 整理，[Pathogen] 每筆結果一行，陽性的那行開頭加「★」。標「⚠ 讀取失敗」的那一段才照 note 寫。
+格式照專案的 docs/sheet-format.md：全部 8pt，A–E 欄 Arial、F–H 欄 Roboto Mono；G 欄帶 ↑ 的值紅色粗體、↓ 藍色粗體，★ 的那行整行紅色粗體，上完色把箭頭與 ★ 拿掉。縮寫照 docs/medical-abbreviations.md。`;
   const cb = document.createElement('button');
   cb.id = 'pnw-codex-btn'; cb.type = 'button'; cb.textContent = 'Codex 交班';
-  cb.title = '勾好自己的病人後按這裡：複製每位最新一篇 note，加上整理好的 [Abx]、[Lab]、[Meds]，到 Codex 貼上。只讀資料。';
+  cb.title = '勾好自己的病人後按這裡：複製每位最新一篇 note，加上整理好的 [V/S]、[O2]、[Abx]、[Lab]、[Meds]，到 Codex 貼上。只讀資料。';
   cb.style.cssText = `${BTN_CSS};bottom:144px`;
   let codexReady = '';
   async function runCodex(list) {

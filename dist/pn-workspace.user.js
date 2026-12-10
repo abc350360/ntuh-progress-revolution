@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.19
+// @version      0.9.20
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -4999,7 +4999,60 @@ const PNW_HANDOFF_CORE = (() => {
     return ATC_GROUP.map(([k, name]) => ({ name, items: items.filter((x) => keyOf(x) === k).sort((a, b) => t(a) - t(b)) })).filter((g) => g.items.length);
   }
 
-  return { abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  /* ---------- 給氧：裝置、醫囑、一筆紀錄的設定（工作畫面的給氧列與「Codex 交班」共用） ---------- */
+  const O2DEV = [[/HFNC|high\s*flow|HFO/i, 'HFNC', 4], [/NRM|non-?rebreath/i, 'NRM', 3], [/venturi|V\/?M\b/i, 'Venturi', 2], [/Bi-?PAP|NIV|NIPPV/i, 'BiPAP', 5], [/CPAP/i, 'CPAP', 5], [/ventilator|呼吸器|\bMV\b|\bvent\b|endo|ETT/i, 'Vent', 6], [/collar/i, 'Collar', 2], [/trach|T-?piece/i, 'Trach', 2], [/VCR/, 'VCR', 2], [/mask|面罩/i, 'Mask', 2], [/N\/?C\b|cannula|nasal|鼻/i, 'N/C', 1]];
+  const devOf = (s) => O2DEV.find(([re]) => re.test(s)) || null;
+  // 給氧醫囑：只看「特殊醫囑」與括號前的本名（心臟超音波這類檢查醫囑的括號裡也會寫「mask > 5 L/min」）。items＝his.js orders().items
+  function o2Orders(items) {
+    const list = [], open = new Map();
+    for (const o of (items || []).slice().sort((a, b) => a.ms - b.ms)) {
+      const head = String(o.name || '').replace(/\s*特殊醫囑[\s\S]*$/, '').split(/[(（]/)[0].trim();
+      if (!/^(?:On\b|Humidified|O2\b|Oxygen)/i.test(head) || /SpO2|monitor/i.test(head)) continue;
+      const d = devOf(head); if (!d) continue;
+      const nm = o.name;
+      const num = (re) => +((nm.match(re) || [])[1] || 0) || null;
+      const fio2 = num(/(?:選項|FiO2)\s*[:：]?\s*[^%)]*?(\d{2,3})\s*%/i), flow = num(/(\d+(?:\.\d+)?)\s*L(?:\s*\/\s*min)?\b/i);
+      const ipap = num(/IPAP\s*[:：=]?\s*(\d+)/i), epap = num(/EPAP\s*[:：=]?\s*(\d+)/i), ip = num(/\bIP\s*[:：=]?\s*(\d+)/), peep = num(/PEEP\s*[:：=]?\s*(\d+)/i);
+      const prn = /Frequency\s*:\s*PRN/i.test(nm);
+      const txt = [d[1], fio2 && fio2 + '%', flow && flow + 'L', ipap && `IPAP ${ipap}`, epap && `EPAP ${epap}`, ip && `IP ${ip}`, peep && `PEEP ${peep}`].filter(Boolean).join(' ');
+      const key = d[1] + '|' + txt;
+      if (/刪除/.test(o.act)) {
+        // 刪掉的那筆：同設定的先關，沒有就關同裝置最早開的那筆
+        const k = open.has(key) ? key : [...open.keys()].find((x) => x.startsWith(d[1] + '|'));
+        if (k) { open.get(k).b = o.ms; open.delete(k); }
+        continue;
+      }
+      if (open.has(key)) continue;   // ReNew、修改但設定沒變
+      const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
+      list.push(r); open.set(key, r);
+    }
+    return list;
+  }
+  const o2OrdersAt = (list, t) => list.filter((r) => r.a <= t && (r.b == null || r.b > t));
+  // 同時有好幾筆給氧醫囑時，代表的那筆：常規的優先於 PRN，再取裝置等級高的
+  const o2OrderMain = (list, t) => o2OrdersAt(list, t).sort((p, q) => (p.prn - q.prn) || (q.rank - p.rank))[0] || null;
+  // v：{ t, o2, o2dev }；orders＝o2Orders() 的結果。回傳 { on, rank, est, dev, from, txt }
+  const o2Of = (v, orders = []) => {
+    const raw = String((v && v.o2) || '').replace(/^[\s,，]+|[\s,，]+$/g, '');
+    const recDev = v && v.o2dev ? devOf(v.o2dev) || [null, v.o2dev, 2] : null;
+    if (!recDev && (!raw || /^(?:RA|room\s*air|-+)$/i.test(raw))) return { on: false, rank: 0, est: 21, txt: 'RA' };
+    const fio2 = +((raw.match(/(\d{2,3})\s*%/) || [])[1] || 0) || null;
+    const flow = +((raw.match(/(\d+(?:\.\d+)?)\s*(?:L|lpm)\b/i) || [])[1] || 0) || null;
+    let dev = '', rank = null, from = '';
+    if (recDev) { dev = recDev[1]; rank = recDev[2]; from = '紀錄'; }
+    else {
+      const t = devOf(raw);
+      if (t) { dev = t[1]; rank = t[2]; from = '紀錄'; }
+      else if (v && v.t != null && (fio2 || flow)) { const o = o2OrderMain(orders, v.t); if (o && !o.prn) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
+    }
+    if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; from = '流量'; }
+    if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
+    if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
+    const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
+    return { on: true, rank, est, from, dev, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
+  };
+
+  return { o2Orders, o2OrdersAt, o2OrderMain, o2Of, abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -5231,66 +5284,23 @@ const PNW_VIEW = (() => {
     // 和 24 小時前比，變化到這個量就標紅
     const BIG = { temp: 1, hr: 20, rr: 6, sys: 30, spo2: 3 };
     const mapOf = (v) => (v.map != null ? v.map : v.sys != null && v.dia != null ? Math.round((v.sys + 2 * v.dia) / 3) : null);
-    // 給氧，三個來源：
+    // 給氧（裝置、醫囑、設定的判讀在 handoff-core.js，交班單共用），三個來源：
     // 1. SpO₂ 紀錄括號裡的「FiO₂%,流量L」（沒填的欄位是 -，抓取時已去掉）
     // 2. 同一筆紀錄的「供氧設備」（Cannula、Mask、HFNC…，抓取時從單筆明細查回來，放在 v.o2dev）
     // 3. 醫囑清單裡的給氧醫囑（On O2 nasal cannula、HFNC 40%, 40L、BiPAP 的 IPAP/EPAP、呼吸器的 IP/PEEP）
     // 紀錄沒勾設備時，用當時有效的給氧醫囑補裝置（只在紀錄有填數字時），都沒有就不猜裝置、只比 FiO₂。
     // 輕重先比裝置等級（RA < N/C < 面罩/collar < NRM < HFNC < BiPAP < 呼吸器），同等級再比 FiO₂（沒有就用流量估，每 L 約 +4%）
-    const O2DEV = [[/HFNC|high\s*flow|HFO/i, 'HFNC', 4], [/NRM|non-?rebreath/i, 'NRM', 3], [/venturi|V\/?M\b/i, 'Venturi', 2], [/Bi-?PAP|NIV|NIPPV/i, 'BiPAP', 5], [/CPAP/i, 'CPAP', 5], [/ventilator|呼吸器|\bMV\b|\bvent\b|endo|ETT/i, 'Vent', 6], [/collar/i, 'Collar', 2], [/trach|T-?piece/i, 'Trach', 2], [/VCR/, 'VCR', 2], [/mask|面罩/i, 'Mask', 2], [/N\/?C\b|cannula|nasal|鼻/i, 'N/C', 1]];
-    const devOf = (s) => O2DEV.find(([re]) => re.test(s)) || null;
-    // 給氧醫囑：只看「特殊醫囑」與括號前的本名（心臟超音波這類檢查醫囑的括號裡也會寫「mask > 5 L/min」）
+    // 給氧醫囑（同一份醫囑只算一次）
     let o2OrdCache = null;
     function o2Orders() {
       const src = M.orders && M.orders.items;
-      if (o2OrdCache && o2OrdCache.src === src) return o2OrdCache.list;
-      const list = [], open = new Map();
-      for (const o of (src || []).slice().sort((a, b) => a.ms - b.ms)) {
-        const head = String(o.name || '').replace(/\s*特殊醫囑[\s\S]*$/, '').split(/[(（]/)[0].trim();
-        if (!/^(?:On\b|Humidified|O2\b|Oxygen)/i.test(head) || /SpO2|monitor/i.test(head)) continue;
-        const d = devOf(head); if (!d) continue;
-        const nm = o.name;
-        const num = (re) => +((nm.match(re) || [])[1] || 0) || null;
-        const fio2 = num(/(?:選項|FiO2)\s*[:：]?\s*[^%)]*?(\d{2,3})\s*%/i), flow = num(/(\d+(?:\.\d+)?)\s*L(?:\s*\/\s*min)?\b/i);
-        const ipap = num(/IPAP\s*[:：=]?\s*(\d+)/i), epap = num(/EPAP\s*[:：=]?\s*(\d+)/i), ip = num(/\bIP\s*[:：=]?\s*(\d+)/), peep = num(/PEEP\s*[:：=]?\s*(\d+)/i);
-        const prn = /Frequency\s*:\s*PRN/i.test(nm);
-        const txt = [d[1], fio2 && fio2 + '%', flow && flow + 'L', ipap && `IPAP ${ipap}`, epap && `EPAP ${epap}`, ip && `IP ${ip}`, peep && `PEEP ${peep}`].filter(Boolean).join(' ');
-        const key = d[1] + '|' + txt;
-        if (/刪除/.test(o.act)) {
-          // 刪掉的那筆：同設定的先關，沒有就關同裝置最早開的那筆
-          const k = open.has(key) ? key : [...open.keys()].find((x) => x.startsWith(d[1] + '|'));
-          if (k) { open.get(k).b = o.ms; open.delete(k); }
-          continue;
-        }
-        if (open.has(key)) continue;   // ReNew、修改但設定沒變
-        const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
-        list.push(r); open.set(key, r);
-      }
-      o2OrdCache = { src, list };
-      return list;
+      if (!(o2OrdCache && o2OrdCache.src === src)) o2OrdCache = { src, list: PNW_HANDOFF_CORE.o2Orders(src) };
+      return o2OrdCache.list;
     }
-    const o2OrdAt = (t) => o2Orders().filter((r) => r.a <= t && (r.b == null || r.b > t));
+    const o2OrdAt = (t) => PNW_HANDOFF_CORE.o2OrdersAt(o2Orders(), t);
     // 同時有好幾筆給氧醫囑時，代表的那筆：常規的優先於 PRN，再取裝置等級高的
-    const o2OrdMain = (t) => o2OrdAt(t).sort((p, q) => (p.prn - q.prn) || (q.rank - p.rank))[0] || null;
-    const o2Of = (v) => {
-      const raw = String((v && v.o2) || '').replace(/^[\s,，]+|[\s,，]+$/g, '');
-      const recDev = v && v.o2dev ? devOf(v.o2dev) || [null, v.o2dev, 2] : null;
-      if (!recDev && (!raw || /^(?:RA|room\s*air|-+)$/i.test(raw))) return { on: false, rank: 0, est: 21, txt: 'RA' };
-      const fio2 = +((raw.match(/(\d{2,3})\s*%/) || [])[1] || 0) || null;
-      const flow = +((raw.match(/(\d+(?:\.\d+)?)\s*(?:L|lpm)\b/i) || [])[1] || 0) || null;
-      let dev = '', rank = null, from = '';
-      if (recDev) { dev = recDev[1]; rank = recDev[2]; from = '紀錄'; }
-      else {
-        const t = devOf(raw);
-        if (t) { dev = t[1]; rank = t[2]; from = '紀錄'; }
-        else if (v && v.t != null && (fio2 || flow)) { const o = o2OrdMain(v.t); if (o && !o.prn) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
-      }
-      if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; from = '流量'; }
-      if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
-      if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
-      const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
-      return { on: true, rank, est, from, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
-    };
+    const o2OrdMain = (t) => PNW_HANDOFF_CORE.o2OrderMain(o2Orders(), t);
+    const o2Of = (v) => PNW_HANDOFF_CORE.o2Of(v, o2Orders());
     // 兩個設定比輕重：> 0 表示 b 比 a 重（加了支持）
     const o2Cmp = (a, b) => {
       if (!a || !b || a.est == null || b.est == null) return 0;
@@ -7264,6 +7274,20 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   // 護理紀錄的給氧「%,1.0L,Cannula」「-%,-L」→「1.0L Cannula」；只剩單位、沒有數字或設備的當作沒給氧
   const o2Text = (s) => String(s || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
 
+  // 最近一筆 SpO2 的給氧：{ short: 'N/C 2L', long: 加上裝置從哪裡來的說明 }。裝置以紀錄為準，紀錄只有數字時用當時的給氧醫囑補，
+  // 都沒有就寫沒記錄，不猜（判讀和工作畫面的給氧列同一份）
+  function o2Info(vO, items, noOrders) {
+    if (!vO) return { short: '', long: '' };
+    const orders = C.o2Orders(items), raw = o2Text(vO.o2);
+    if (!raw) {
+      const o = C.o2OrderMain(orders, vO.t);
+      return o && !o.prn ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${noOrders ? '，醫囑沒讀到' : ''}）` };
+    }
+    const s = C.o2Of({ t: vO.t, o2: raw }, orders);
+    const why = s.from === '醫囑' ? '（裝置依醫囑）' : s.from === '流量' ? '（依流量推測）' : s.on && !s.dev && /\d/.test(s.txt) ? `（裝置沒記錄${noOrders ? '，醫囑沒讀到' : ''}）` : '';
+    return { short: s.txt, long: s.txt + why };
+  }
+
   function noteBlob(d, n) {
     const x = n && d.parts.get(n);
     if (!x) return { problem: '', ap: '', plan: '', content: '', brief: '' };
@@ -7338,12 +7362,16 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const day24 = vits.filter((x) => x.t > now - DAY && x.temp);
     const tmax = day24.length ? Math.max(...day24.map((x) => x.temp)) : null;
     const at = (x) => `(${md(x.t)} ${hm(x.t)})`;
-    const vs = [
+    // SpO2 那一行括號裡的給氧：交班單照紀錄原文；Codex 交班寫成裝置＋設定（見 o2Info）
+    const vsLines = (o2) => [
       vT && [vT.temp != null && `T ${vT.temp}`, vT.hr && `P ${vT.hr}`, vT.rr && `R ${vT.rr}`].filter(Boolean).join(' ') + ' ' + at(vT),
       vB && `BP ${vB.sys}/${vB.dia}${vB.map ? ` (${vB.map})` : ''} ${vB === vT ? '' : at(vB)}`.trim(),
-      vO && `SpO2 ${vO.spo2}%${o2Text(vO.o2) ? ` (${o2Text(vO.o2)})` : ''} ${vO === vT || vO === vB ? '' : at(vO)}`.trim(),
+      vO && `SpO2 ${vO.spo2}%${o2 ? ` (${o2})` : ''} ${vO === vT || vO === vB ? '' : at(vO)}`.trim(),
       tmax != null && tmax >= 37.5 ? `Tmax(24h) ${tmax}` : '',
     ].filter(Boolean).join('\n');
+    const vs = vsLines(vO && o2Text(vO.o2));
+    const o2 = o2Info(vO, d.orders.v && d.orders.v.items, !!d.orders.err);
+    const codexVs = join(sec('V/S', vsLines(o2.short)), sec('O2', vO ? `${o2.long} ${at(vO)}，SpO2 ${vO.spo2}%` : ''));
     const lastO2 = [...(d.vit.v || [])].reverse().find((x) => o2Text(x.o2));
     const today = (d.mar.v && d.mar.v.today) || [];
     const vaso = today.filter(isVaso);
@@ -7442,7 +7470,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     // 檢驗對帳：每個檢體單號都要有去處；對不上的、帳本沒建起來的，都列出來（不猜）
     const audit = d.ledger ? d.ledger.audit.map((a) => `No ${a.no} ${a.dept}：${a.msg}`) : (d.labs.v ? ['檢驗帳本沒有建立，Pathogen 與 pending 可能不完整'] : []);
     if (pnRes && pnRes.warn) audit.push(...pnRes.warn);
-    return { mine, abx: abxSec, labOk: !!pnRes, nutri: C.nutriLines(today.filter(isNutri)), cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
+    return { mine, codexVs, abx: abxSec, labOk: !!pnRes, nutri: C.nutriLines(today.filter(isNutri)), cols: [colA, colB, '', colD, colE, colF, colG, colH], scriptEs, narrative, admMs: d.admMs, src, tl, errs, audit, ledgerRows: d.ledger ? d.ledger.rows : [], useFree, latest: L.n && `${md(L.n.ms)} ${L.n.title}` };
   }
   // 檢驗整理的結構化資料（工作畫面 Lab 表格上色用的同一份）：欄名＋抽血日＋值 → 'hi'｜'lo'｜null
   function labLevel(d) {
@@ -7695,8 +7723,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
 
   /* ---------- 「Codex 交班」 ---------- */
   // 以前的「交班複製」（v0.9.13 之前的 ward.js，使用者 2026-12-10 要留著獨立一個鈕）：每位最新一篇 note 複製成一段文字，
-  // 貼給 Codex 照 Documents/ChatGPT/交班單 的規則更新 Sheet。只有 [Abx]、[Lab]、[Meds] 用這裡整理的，請 Codex 逐字貼
-  const CODEX_KEYS = ['labs', 'abx', 'mar', 'orders', 'pending'];
+  // 貼給 Codex 照 Documents/ChatGPT/交班單 的規則更新 Sheet。[V/S]、[O2]、[Abx]、[Lab]、[Meds] 用這裡整理的，
+  // 請 Codex 逐字貼（使用者 2026-12-10 加上 [V/S]、[O2]，以及字型與上色）。醫囑除了 [Lab] 的 pending，也用來補給氧的裝置
+  const CODEX_KEYS = ['vit', 'labs', 'abx', 'mar', 'orders', 'pending'];
   function codexText(d, r, latest) {
     const p = d.p, bad = (...ks) => ks.filter((k) => d[k].err).map((k) => `${k}：${d[k].err}`).join('；');
     const part = (head, body, err) => `【${head}】\n${err ? `⚠ 讀取失敗（${err}），這一段照 note 寫` : body || '（沒有資料）'}`;
@@ -7705,6 +7734,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const labErr = bad('labs') || (r.labOk ? '' : '檢驗整理不出來');
     return [
       `===== ${p.ward} ${p.room} ${p.bed} ${p.name} ${p.chart} 入院 ${p.adm} =====`,
+      part('D 欄 [V/S]、[O2]', r.codexVs, bad('vit')),
       part('F 欄 [Abx]', r.abx, bad('abx')),
       part('G 欄 [Lab]', lab, labErr) + (labWarn && !labErr ? `\n⚠ ${labWarn}：pending／not collected 可能不完整` : ''),
       part('H 欄 [Meds]', r.cols[7], bad('mar')) + (r.nutri.length ? `\n（點滴營養不列在 [Meds]，放 [Nutri]：${r.nutri.join('；')}）` : ''),
@@ -7724,10 +7754,11 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     return { text: codexText(d, r, latest), bad: !!d.notes.err || CODEX_KEYS.some((k) => d[k].err) || /^【最新 note】讀取失敗/.test(latest) };
   }
   const codexHead = (n) => `以下是 ${n} 位病人的最新 note，請依交班單規則更新各自那一列（同一位病人只更新、不重複新增）。
-每位病人的【F 欄 [Abx]】【G 欄 [Lab]】【H 欄 [Meds]】已經整理好：逐字貼進那一欄，取代那一欄原本的同一段，空格、換行、↑↓ 都照抄，不要改寫、重排、換縮寫或增減列（note 裡的同名段落不用；H 欄照貼、不用再加分隔線）。F 欄的 [Pathogen] 與其他欄位照交班單規則從 note 整理。標「⚠ 讀取失敗」的那一段才照 note 寫。`;
+每位病人的【D 欄 [V/S]、[O2]】【F 欄 [Abx]】【G 欄 [Lab]】【H 欄 [Meds]】已經整理好：逐字貼進那一欄，取代那一欄原本的同一段，空格、換行都照抄，不要改寫、重排、換縮寫或增減列（note 裡的同名段落不用；D 欄其他小節保留、照 note 更新；H 欄照貼、不用再加分隔線）。F 欄的 [Pathogen] 與其他欄位照交班單規則從 note 整理，[Pathogen] 每筆結果一行，陽性的那行開頭加「★」。標「⚠ 讀取失敗」的那一段才照 note 寫。
+格式照專案的 docs/sheet-format.md：全部 8pt，A–E 欄 Arial、F–H 欄 Roboto Mono；G 欄帶 ↑ 的值紅色粗體、↓ 藍色粗體，★ 的那行整行紅色粗體，上完色把箭頭與 ★ 拿掉。縮寫照 docs/medical-abbreviations.md。`;
   const cb = document.createElement('button');
   cb.id = 'pnw-codex-btn'; cb.type = 'button'; cb.textContent = 'Codex 交班';
-  cb.title = '勾好自己的病人後按這裡：複製每位最新一篇 note，加上整理好的 [Abx]、[Lab]、[Meds]，到 Codex 貼上。只讀資料。';
+  cb.title = '勾好自己的病人後按這裡：複製每位最新一篇 note，加上整理好的 [V/S]、[O2]、[Abx]、[Lab]、[Meds]，到 Codex 貼上。只讀資料。';
   cb.style.cssText = `${BTN_CSS};bottom:144px`;
   let codexReady = '';
   async function runCodex(list) {

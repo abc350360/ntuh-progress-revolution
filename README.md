@@ -100,7 +100,7 @@
     - 培養醫囑抵檢體改取時間最早、還沒被抵掉的檢體。原本取報告頁第一個（最新的），17-01 12/10 的痰培養醫囑抵掉 12/13 的痰、12/11–12/13 的 AFS 也錯開，12/13 多出 Sp/C 與 TB/C 的 `not collected`。
     - Lab 的 `not received` 也套用「已重抽」：17-01 12/09 有一管血氧標「已採檢」一直沒送，同一天另外抽的已有結果，不再寫 `12/09  not received (AGapK, FiO2, TCO2)`。
   - **[Lab] 裡過時的狀態（`staleLab()`，「補進 [Lab]」與一鍵帶入）：** note 裡整天一行的 `12/11  pending (HbA1c, Cortisol DL, Free T4, TSH)`，帳本近 7 天已經沒有那天那個狀態，就拿掉那一行，括號裡的項目在那天與前一天（前一晚抽、隔天登記）的結果補進來；表格裡寫 pending 的格子，同一欄現在有結果就只換那一格（欄名前綴相同也算，`Cortisol` 對 `Cortisol DL`）。只看近 7 天、帳本的未發送頁有載入時才做。`PNLab.process()` 多一個 `opts.also`（`{ MMDD: [項目] }`）。
-  - `src/pn-lab.js` 改了（`open`、`opts.also`、`sameColName`），**還沒同步到 ntuh-progress-writer、ntuh-admission-writer。**
+  - `src/pn-lab.js` 改了（`open`、`opts.also`、`sameColName`，都是選用的）；2026-12-14 以 v0.9.23 的版本同步到 ntuh-progress-writer（已 push）與 ntuh-admission-writer `vendor/`（那邊沒有 remote，只 commit），兩邊建置通過，admission-writer 單元測試 7 項通過。
   - 驗證：單元測試（帳本、交班單 Sheet 上色）、模擬頁瀏覽器測試（同一天日期一次、Sp/C 換成 GS 結果再換成培養結果、重按不重複）。2026-12-14 在 ego lite 的 17-01 病程頁注入 console 版唯讀確認：空白 note 的 [Pathogen] 從 36 行變 18 行，12/13 的 Sp/C、TB/C `not collected` 與 12/09 `not received` 不再出現；用 `__pnw.dryRun()` 對使用者開著的 note 複本試跑「補進 [Lab]」＋[Pathogen]：拿掉 12/11 pending 與 12/09 not received、補上 Thyroid 12/10、Others 的 Cortisol 格子換成 20.600，[Pathogen] 只換 5 行（Sp/C GS→Mixed flora、`B/C �2`→`x2`、三行 TB/C pending→AFS Neg.），沒有新增重複行；注入前後 144 個欄位內容相同。同一天在病房清單注入 `dist/pn-handoff.console.js`，只對 17-01 跑交班單 F 欄，格式與 ★ 正確。**沒有在 note 上真的按過帶入，交班單沒有貼進 Sheet。**
 - v0.9.20（2026-12-10）「Codex 交班」加生命徵象與給氧，字型與上色比照「交班複製」：
   - **[V/S]、[O2]：** 每位多一段，放 D 欄。生命徵象用 OuterData 那支（帶病人識別），不用單筆明細。[O2] 以最近一筆 SpO2 為準：紀錄有寫裝置就用紀錄的；只有數字時用當時有效的常規給氧醫囑補，標「裝置依醫囑」；流量 ≥20 L 標「依流量推測」；都沒有標「裝置沒記錄」。沒填給氧寫 RA 並註明紀錄沒填，有給氧醫囑時改寫醫囑。

@@ -298,12 +298,17 @@ const PNW_HIS = (() => {
     // 報告頁一個檢體一個 logInGroup：科室、單號、檢體、採檢、最後報告，後面接一張 DetailedSheet
     // summary 只用 Lab 科室的檢體做（病原科室的整個檢體、其他科室裡的 HIV／梅毒這類項目先拿掉），
     // 病原由檢驗帳本（PNLedger）照單號寫，培養不會再被分到 Lab
-    async function labs(days) {
-      const span = Math.max(14, Math.min(120, Math.round(days || 14)));
+    // opts.pathoDays：培養與病原檢驗要抓多遠（工作畫面抓到入院，[Pathogen] 用）。Lab 的表格與帳本的 Lab 檢體照舊只到 days，
+    // 比 days 早的檢體只留病原的部分（使用者 2026-12-14）
+    async function labs(days, opts) {
+      const labSpan = Math.max(14, Math.min(120, Math.round(days || 14)));
+      const span = Math.max(labSpan, Math.min(120, Math.round((opts && opts.pathoDays) || 0)));
+      const labFrom = dayStart((+new Date()) - (labSpan - 1) * DAY);
       const url = `${ORIGIN}/WebApplication/ElectronicMedicalReportViewer/MedicalReportContent.aspx?SESSION=${encodeURIComponent(P.SESSION)}&PatClass=I&WardCode=${encodeURIComponent(P.ward)}&ChartNo=${encodeURIComponent(P.chart)}&HospitalCode=T0&Seed=&IntervalDay=-${span - 1}`;
       const doc = parse((await getHtml(url)).html);
-      const specimens = specimensOf(doc);
-      const labDoc = window.PNLedger ? labOnly(doc) : doc;
+      const L0 = window.PNLedger, dep0 = { pathoKey: window.PNLab && window.PNLab.pathoKey };
+      const specimens = specimensOf(doc).map((s) => (!(s.t < labFrom) || !L0 || L0.isPathoSpec(s.dept) ? s : { ...s, items: s.items.filter((it) => L0.isPathoItem(it.name, dep0)) })).filter((s) => s.items.length);
+      const labDoc = window.PNLedger ? labOnly(doc, labFrom) : doc;
       const s = window.PNLabSummary ? window.PNLabSummary.structured(labDoc, P.sex) : null;
       return { summary: s, micro: micro(doc), specimens };
     }
@@ -326,14 +331,15 @@ const PNW_HIS = (() => {
       });
     }
     // 拿掉病原的報告頁複本：病原科室的檢體整段刪掉（標頭到下一個標頭之前），其他科室只刪病原項目那幾列
-    function labOnly(doc) {
+    function labOnly(doc, labFrom) {
       const L = window.PNLedger, PL = window.PNLab;
       const dep = { pathoKey: PL && PL.pathoKey };
       const copy = doc.cloneNode(true);
       for (const head of [...copy.querySelectorAll('div.logInGroup')]) {
         const dept = (txt(head).match(/科室:\s*(\S+)/) || [])[1] || '';
         const sheet = sheetOf(head);
-        let drop = L.isPathoSpec(dept);
+        // 比 Lab 的範圍早的檢體：整段不放進 Lab 表格（只為了病原才抓這麼遠）
+        let drop = L.isPathoSpec(dept) || tsOf((txt(head).match(/採檢:\s*([\d/]+\s+[\d:]+)/) || [])[1]) < labFrom;
         if (!drop && sheet) {
           const rs = sheetRows(sheet), bad = rs.filter((r) => L.isPathoItem(txt(r.cells[0]), dep));
           bad.forEach((r) => r.remove());

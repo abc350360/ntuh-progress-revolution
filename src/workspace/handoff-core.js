@@ -369,7 +369,9 @@ const PNW_HANDOFF_CORE = (() => {
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
     if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
-    if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
+    // 培養還沒出、那一行寫的是染色結果（Sp/C: PMNs…、TB/C: AFS Neg.，檢驗帳本 2026-12-14）也照染色判斷
+    const stainy = /^AFS\b|\bPMNs?\b|\bEpi\.|Squamous|\bG[PN][BC]\b/.test(s);
+    if (stainy || /\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
   }
 

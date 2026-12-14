@@ -18,7 +18,7 @@
   - **狀態。** 報告頁有結果的寫結果；未發送頁的項目寫 `pending`；「退件」寫 `rejected`；「已採檢」超過一天還沒送到檢驗科寫 `not received`。醫囑有開、但同種檢體在開立前一天到之後三天內，報告頁與未發送頁都沒有，才寫 `not collected`。開立後被「修改」改到明天以後的不算。
   - **培養醫囑與檢體一對一。** 一個檢體能抵幾張培養醫囑，照它實際有的培養項目算（同一管糞便可以同時做 Salmonella/Shigella 與 Campylobacter）。痰 AFS＋TB 培養一次開三套是連續三天各留一套：第 k 套算在開立後第 k 天，那天過完還沒有才寫 `not collected`。C. difficile、抗原這類單項檢驗只要同種檢體有病原檢體就算收到。
   - **保留多久。** 病原的 pending 住院期間都留；入院前 7 天內（急診）的算這次住院，更早的（前一次住院還沒出的 TB 培養）不列。Lab 的 pending、rejected、not received 只留一週。rejected 之後同一種檢體已經重送（病原）或重抽有結果（Lab）就不寫。
-  - **寫法。** 同一天的 B/C 各套照部位寫成一行，部位與結果用 `/` 對應：`B/C (peri/CVC/portA): -/K. pneumoniae; S. aureus/-`；各套結果一樣只寫一次（`B/C (peri ×2): -`），未發送頁沒寫部位的寫 `B/C ×2: pending`。note 裡同一天的 B/C 行（含舊寫法 `B/C (peripheral)`）算同一行，還有 pending 的會換成最新的。其他培養同一天同一種併成一行；染色與單項檢驗同一天兩個檢體結果不同就分兩行。MRSA PCR 與抗藥基因的 `N/A`（前一項陰性所以沒做）不寫。C. difficile 寫 `toxin -; GDH +`。梅毒分成 `Syphilis Ab`、`RPR/VDRL`、`TPPA`。Lab 的整行 pending 項目超過 4 個時只列前 4 個與總數（骨髓的分子檢驗一次幾十項）。
+  - **寫法。** 同一天的 B/C 各套照部位寫成一行，部位與結果用 `/` 對應：`B/C (peri/CVC/portA): -/K. pneumoniae; S. aureus/-`；各套結果一樣只寫一次（`B/C (peri x2): -`），未發送頁沒寫部位的寫 `B/C x2: pending`（v0.9.21 起寫 x，「×」存進 HIS 會變亂碼）。note 裡同一天的 B/C 行（含舊寫法 `B/C (peripheral)`）算同一行，還有 pending 的會換成最新的。其他培養同一天同一種併成一行；染色與單項檢驗同一天兩個檢體結果不同就分兩行。**染色併進同一天、同一種檢體的培養**（v0.9.21）：痰 GS 併進 Sp/C、AFS 併進 TB/C；培養有結果（含初報）只寫培養，培養還沒出就在培養那一行寫染色結果（`Sp/C: GNB 1+; GPB 4+…`、`TB/C (sputum): AFS Neg.`）；培養退件時兩行都留。MRSA PCR 與抗藥基因的 `N/A`（前一項陰性所以沒做）不寫。C. difficile 寫 `toxin -; GDH +`。梅毒分成 `Syphilis Ab`、`RPR/VDRL`、`TPPA`。Lab 的整行 pending 項目超過 4 個時只列前 4 個與總數（骨髓的分子檢驗一次幾十項）。
   - **對帳。** 每個檢體單號最後都要有去處（Lab、Pathogen 某一行、或明確略過），報告頁的每個 Lab 檢體採檢日都要在 Lab 表格有一列。對不上的、讀不到科室的、未發送頁或醫囑沒載入的，列在全病房交班單面板的「檢驗對帳」。
 - 沒有帳本時（舊的批次用法）的判斷：還沒收到檢體的檢驗（診療頁狀態「報到」）寫 `not collected`，已送檢、報告還沒出的（「執行」）才寫 `pending`。醫囑簽收頁看不到這個狀態，所以用未發報告頁推斷：同種檢體（依醫囑的 `Specimen:` 代碼）在開立前一天到之後三天內都沒有登記，就當作還沒收檢體。未發報告頁沒載入或認不出檢體代碼時照舊寫 `pending`。已經出報告的檢體不會留在未發報告頁，所以抽血醫囑那天或隔天只要有任何血液檢驗結果，就不會寫 `not collected`。醫囑名稱的對照認得 `Bilirubin, total／direct`、`Total Protein`；對照表沒有的項目，當天任何一組有同名欄位的結果也不算 pending。[Lab] 與培養（[Pathogen]）都用同一套判斷；note 裡原本寫 `not collected` 的那一行，之後收到檢體會換成 `pending`，有結果會換成結果。工作畫面不讀診療頁：那是開醫囑的頁面，背景載入可能干擾開著的其他病人。
 - 「Pathogen」整批插入包含近 7 天培養與已載入的病原檢驗；只有 PCR、快篩、染色而沒有培養時也能使用。痰培養簡稱統一為 `Sp/C`，補入時仍能辨認舊的 `Spu/C`，避免重複。
@@ -84,6 +84,24 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.9.23（2026-12-14）併成一行的檢驗留檢驗種類（使用者：atypical 有 IgM、IgG、antigen 之分，要寫出來）：短名稱只拿掉 `pneumoniae`、`urine`、`viral load`，IgM／IgG／Ag／Ab／PCR 都留，例如 `Chlamydia IgM, Mycoplasma IgM, Mycoplasma IgG: -`、`Pneumococcal Ag, Legionella Ag: -`、`Cryptococcal Ag: -, Aspergillus Ag: -`；CMV、EBV 病毒量仍寫 `CMV: 552`。單元測試、模擬頁 15 項通過；6-1 病程頁注入確認，前後 144 個欄位相同；ego lite 的 Tampermonkey 已是 v0.9.23。
+- v0.9.22（2026-12-14）[Pathogen] 帶入整個住院（使用者：6-1 有很多 microbiology survey，帶入只出現 5 行 pending）：
+  - **原因：** 帶入只加「上一篇 note 之後採檢或發報告的」與還沒出的，假設上一篇已經寫了較早的。6-1 的 note 從來沒有 [Pathogen] 段，較早的結果就一直帶不進來。另外工作畫面的檢驗只抓 14 天，住了七週的病人 11 月的培養本來就沒抓到。
+  - **現在：** 哪些算已經寫過，改看 note 的 [Pathogen] 段寫到哪一天（和 [Lab] 看最後日期一樣）：段裡結果行（不算 pending／not collected…）最晚的日期之後都帶；沒有這一段、或段裡只有 pending 行，就整個住院的都帶。上一篇之後才發報告的、還沒出的照舊一定帶。
+  - **抓取範圍：** 培養與病原檢驗抓到入院前 7 天（最少 14 天、最多 60 天，`S.labs(days, { pathoDays })`）；比 Lab 範圍早的檢體只留病原的部分，Lab 表格、pending 與對帳照舊 14 天。6-1（10/25 入院）整份載入約 13 秒。
+  - **分組修正：** 同一組短名稱撞在一起（Mycoplasma IgM／IgG）寫回原名；組內與組間照固定順序（Influenza A+B、A、B、SARS-CoV-2、RSV；CMV、EBV…）。
+  - 驗證：單元測試、模擬頁 15 項；2026-12-14 在 6-1 病程頁注入 console 版，對開著的 note 複本 `dryRun()`：[Pathogen] 補進 10/19–12/12 共 38 行、3 行 TB/C pending 換成 AFS Neg.，[Lab] 補的表格和只抓 14 天時相同；帳本對帳 0 筆；注入前後 144 個欄位內容相同。**沒有在 note 上真的按過帶入。**
+- v0.9.21（2026-12-14）[Pathogen] 精簡（使用者看 17-01 一天十幾行，眼花）與檢驗帳本修正：
+  - **同一天日期寫一次：** `<12/09>` 只寫在那天第一行，其他行縮排 8 格對齊；一天裡照 B/C、U/C、Sp/C、其他培養、單獨的染色、PCR panel、各組檢驗排。工作畫面的整批插入、「補進 [Pathogen]」／一鍵帶入、交班匣、全病房交班單都用 `PNLedger.pathoGroups()`／`pathoLines()`。交班單陽性的續行寫成 `★` 加 8 格，Sheet 拿掉 ★ 後仍對齊。
+  - **染色併進培養：** 見上面「檢驗帳本」的寫法。帳本給這種行標 `open`，培養出來後 note 裡寫著染色結果的那一行會換成培養結果。
+  - **同類檢驗併一行：** Influenza＋SARS-CoV-2（＋RSV）、Chlamydia／Mycoplasma／Pneumococcal／Legionella、CRPA／CRAB／CRE／CRKP／VRE／MRSA screening、CMV／EBV、Cryptococcal／Aspergillus／β-D-glucan／PJP（最後一組是照使用者 note 裡手併的那行加的）。結果都一樣寫 `Chlamydia, Mycoplasma, Pneumococcal, Legionella: -`，不一樣寫 `Influenza A+B: Positive for Influenza virus type A, SARS-CoV-2: -`；只有一項照原名。
+  - **併進 note（`datedMergeInto`）：** 認得縮排的續行；新的一行插進同一天那幾行的對的位置（排到第一行前面時，原本的第一行改成續行）；舊寫法一項一行的 note 也認得是同一筆，不重複加。併成一行的檢驗：舊行只寫這組的項目、而且還有 pending 或這次多了項目才換，多出來的項目 note 同一天另一行已經寫了就不換。
+  - **帳本修正（`src/lab-ledger.js`）：**
+    - 培養醫囑抵檢體改取時間最早、還沒被抵掉的檢體。原本取報告頁第一個（最新的），17-01 12/10 的痰培養醫囑抵掉 12/13 的痰、12/11–12/13 的 AFS 也錯開，12/13 多出 Sp/C 與 TB/C 的 `not collected`。
+    - Lab 的 `not received` 也套用「已重抽」：17-01 12/09 有一管血氧標「已採檢」一直沒送，同一天另外抽的已有結果，不再寫 `12/09  not received (AGapK, FiO2, TCO2)`。
+  - **[Lab] 裡過時的狀態（`staleLab()`，「補進 [Lab]」與一鍵帶入）：** note 裡整天一行的 `12/11  pending (HbA1c, Cortisol DL, Free T4, TSH)`，帳本近 7 天已經沒有那天那個狀態，就拿掉那一行，括號裡的項目在那天與前一天（前一晚抽、隔天登記）的結果補進來；表格裡寫 pending 的格子，同一欄現在有結果就只換那一格（欄名前綴相同也算，`Cortisol` 對 `Cortisol DL`）。只看近 7 天、帳本的未發送頁有載入時才做。`PNLab.process()` 多一個 `opts.also`（`{ MMDD: [項目] }`）。
+  - `src/pn-lab.js` 改了（`open`、`opts.also`、`sameColName`），**還沒同步到 ntuh-progress-writer、ntuh-admission-writer。**
+  - 驗證：單元測試（帳本、交班單 Sheet 上色）、模擬頁瀏覽器測試（同一天日期一次、Sp/C 換成 GS 結果再換成培養結果、重按不重複）。2026-12-14 在 ego lite 的 17-01 病程頁注入 console 版唯讀確認：空白 note 的 [Pathogen] 從 36 行變 18 行，12/13 的 Sp/C、TB/C `not collected` 與 12/09 `not received` 不再出現；用 `__pnw.dryRun()` 對使用者開著的 note 複本試跑「補進 [Lab]」＋[Pathogen]：拿掉 12/11 pending 與 12/09 not received、補上 Thyroid 12/10、Others 的 Cortisol 格子換成 20.600，[Pathogen] 只換 5 行（Sp/C GS→Mixed flora、`B/C �2`→`x2`、三行 TB/C pending→AFS Neg.），沒有新增重複行；注入前後 144 個欄位內容相同。同一天在病房清單注入 `dist/pn-handoff.console.js`，只對 17-01 跑交班單 F 欄，格式與 ★ 正確。**沒有在 note 上真的按過帶入，交班單沒有貼進 Sheet。**
 - v0.9.20（2026-12-10）「Codex 交班」加生命徵象與給氧，字型與上色比照「交班複製」：
   - **[V/S]、[O2]：** 每位多一段，放 D 欄。生命徵象用 OuterData 那支（帶病人識別），不用單筆明細。[O2] 以最近一筆 SpO2 為準：紀錄有寫裝置就用紀錄的；只有數字時用當時有效的常規給氧醫囑補，標「裝置依醫囑」；流量 ≥20 L 標「依流量推測」；都沒有標「裝置沒記錄」。沒填給氧寫 RA 並註明紀錄沒填，有給氧醫囑時改寫醫囑。
   - **給氧的判讀**（`O2DEV`、`o2Orders`、`o2Of`）從 `view.js` 搬到 `handoff-core.js`，工作畫面的給氧列和 Codex 交班共用一份。

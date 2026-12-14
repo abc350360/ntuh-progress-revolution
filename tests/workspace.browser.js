@@ -66,6 +66,30 @@
     const once2 = editor.value;
     root.querySelector('#btnLabMerge').click();
     check('B/C 重按不重複', editor.value === once2);
+    // 同一天日期寫一次、Sp/C 在前；痰 GS 併進還沒出的 Sp/C；同類檢驗併一行（使用者 2026-12-14）
+    const S = (no, dept, spec, items) => ({ no, dept, spec, t: now - 3600000, rep: now, items: items.map(([name, val]) => ({ name, val, unit: '', ref: '', remark: '' })) });
+    M.labs.specimens = [
+      S('261201000011', 'B3', 'SPUTUM (EXPECTORATED)', [["Gram's(GS)#1", 'Gram (-) rods 1+']]),
+      S('261201000012', 'SF', 'BLOOD', [['Chlamydia pneumoniae IgM', 'Negative'], ['Mycoplasma pneumoniae IgM', 'Negative']]),
+      S('261201000013', 'B2', 'BLOOD Peripheral', [['ID+DS Blood. #1', 'Escherichia coli']]),
+    ];
+    M.pending = [{ no: '261201000011', dept: 'B3', spec: 'SPUTUM (EXPECTORATED)', t: now - 3000000, items: [{ name: 'ID+DS Sputum Culture', spec: '報告未完成', state: '' }] }];
+    await render();
+    editor.value = `[Lab]\n\n[Abx]\n\n[Pathogen]\n<${day}> Sp/C: pending\n`;
+    editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); editor.dispatchEvent(new Event('click', { bubbles: true }));
+    root.querySelector('#btnLabMerge').click();
+    const pz = editor.value.split('[Pathogen]\n')[1].split('\n').filter((l) => l.trim());
+    check('同一天的日期只寫一次、B/C 排在 Sp/C 前面、Sp/C 換成 GS 的結果', pz[0] === `<${day}> B/C (peri): E. coli` && pz[1] === '        Sp/C: GNB 1+' && pz.filter((l) => l.startsWith('<')).length === 1);
+    check('Chlamydia、Mycoplasma 併一行（留 IgM）', pz.some((l) => /^ {8}Chlamydia IgM, Mycoplasma IgM: -$/.test(l)));
+    const once3 = editor.value;
+    root.querySelector('#btnLabMerge').click();
+    check('併過的寫法重按不重複', editor.value === once3);
+    // 培養出來了：還是寫 GS 結果的那一行換成培養結果
+    M.labs.specimens[0].items.push({ name: 'ID+DS Sputum Culture #1', val: 'Klebsiella pneumoniae 2+', unit: '', ref: '', remark: '' });
+    M.pending = [];
+    await render();
+    root.querySelector('#btnLabMerge').click();
+    check('Sp/C 的 GS 結果換成培養結果', / {8}Sp\/C: (?:K\.|Klebsiella) pneumoniae 2\+/.test(editor.value) && !/GNB 1\+/.test(editor.value));
   } finally {
     editor.value = textBefore;
     Object.assign(M, saved); await render();

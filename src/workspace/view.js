@@ -844,7 +844,11 @@ const PNW_VIEW = (() => {
       const OPEN_RES = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i;
       const recentDays = new Set(Array.from({ length: 8 }, (_, i) => { const t = new Date(now() - i * DAY); return (t.getMonth() + 1) * 100 + t.getDate(); }));
       // 整批：近 7 天的結果，和還沒出的（pending、not collected…）
-      const pathogenText = () => pall.filter((e) => recentDays.has(e.day) || OPEN_RES.test(String(e.res))).map(pLine).join('\n');
+      // 同一天寫在一起、同類檢驗併一行（使用者 2026-12-14）；藥敏接在那一行底下
+      const pathogenText = () => {
+        const list = pall.filter((e) => recentDays.has(e.day) || e.open || OPEN_RES.test(String(e.res)));
+        return window.PNLedger.pathoLines(window.PNLedger.pathoGroups(list), { after: (e) => sensOf(e.no) }).join('\n');
+      };
       // 單一培養列的插入：帳本裡包含這個檢體單號的那一行（例如同一天的 B/C 整行）；對不到才用單檢體的寫法
       const rowNote = (c) => { const no = (c.e && c.e.no) || c.no; const e = no && pall.find((x) => String(x.no || '').split(',').includes(no) && /\/C\b/.test(x.label)); return e ? pLine(e) : cxNote(c); };
       let h = secOpen('cx', '培養與藥敏', `<span class="tag pending">${pending.length} 份未發</span><span class="tag grown">${grown.length} 份有長</span><span class="sp"></span>${C.length || ptests.length ? insBtn(pathogenText, '[Pathogen] 近 7 天的結果與還沒出的（和補進 [Pathogen] 同一個格式）', 'Pathogen') : ''}`);

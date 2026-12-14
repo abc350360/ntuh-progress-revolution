@@ -27,6 +27,11 @@ const q = pnwPlan(f);
 assert.strictEqual(q.text, '[Abx]\n★memo\n\n[Pathogen]\n<12/03> B/C: -/K. pneumoniae (CR)\n<12/04> U/C: -');
 assert.deepStrictEqual(q.pos.map(([a, b]) => q.text.slice(q.map[a], q.map[b])), ['<12/03> B/C: -/K. pneumoniae (CR)']);
 
+// 同一天只寫一次日期（2026-12-14）：續行的 ★ 在縮排前面，拿掉之後和日期那行對齊
+const g = pnwPlan('[Pathogen]\n<12/09> B/C (peri x2): -\n★        U/C (void): PsA >100,000');
+assert.strictEqual(g.text, '[Pathogen]\n<12/09> B/C (peri x2): -\n        U/C (void): PsA >100,000');
+assert.deepStrictEqual(g.pos.map(([a, b]) => g.text.slice(g.map[a], g.map[b])), ['        U/C (void): PsA >100,000']);
+
 // 其他欄位（不是 [Lab] 開頭）的箭頭不動；處理過的格子再跑一次沒有變化
 assert.strictEqual(pnwPlan('- 12/05 Cr↑ 2.1, CRP↓'), null);
 assert.strictEqual(pnwPlan(p.text), null);

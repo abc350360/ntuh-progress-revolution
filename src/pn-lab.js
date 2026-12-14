@@ -176,6 +176,10 @@ const PNLab = (() => {
     const warn = [];
     const dropCol = (c) => DROP_COLS.has(c) || hidden.has(c);
     const pickDays = opts && Array.isArray(opts.days) ? new Set(opts.days) : null;
+    // opts.also：{ MMDD: [項目名…] }。note 裡還寫著 pending、現在已經有結果的那幾項：那天、有這些欄位的表也一起帶（工作畫面的「補進 [Lab]」）
+    const colKey = (c) => String(c).replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const sameCol = (a, b) => { const x = colKey(a), y = colKey(b); return x.length >= 2 && y.length >= 2 && (x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)))); };
+    const also = new Map(Object.entries((opts && opts.also) || {}).map(([d, ns]) => [+d, ns]));
     const groups = parse(labText);
     const cutoff = lastNoteLabDay(note);
     const allDays = new Set();
@@ -243,11 +247,12 @@ const PNLab = (() => {
     }
     const culEntries = [];
     if (L && cul && cul.lines.length) warn.push(`Lab 資料裡還有 ${cul.lines.length} 行培養（帳本模式不採用）：${cul.lines.slice(0, 2).join(' / ')}`);
-    if (L) for (const e of L.patho) culEntries.push({ day: e.day, md: e.md, label: e.label, type: cultureType(e.label), res: e.res, key: pathoKey(e.label), ledger: true, no: e.no });
+    if (L) for (const e of L.patho) culEntries.push({ day: e.day, md: e.md, label: e.label, type: cultureType(e.label), res: e.res, key: pathoKey(e.label), ledger: true, no: e.no, ...(e.open ? { open: true } : {}) });
     if (cul && !L) for (const l of cul.lines) { const m = l.match(/^\[(\d{1,2})\/(\d{1,2})\]\s*(.+?):\s*(.*)$/); if (m) culEntries.push({ day: +m[1] * 100 + +m[2], md: `${m[1]}/${m[2]}`, label: m[3].replace(/^Spu\/C\b/i, 'Sp/C'), type: cultureType(m[3]), res: m[4], line: l }); }
     for (const e of colEntries) culEntries.push({ ...e, type: cultureType(e.label) });
     const stillOpen = (r) => /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i.test(String(r || '').trim());
-    const newCul = culEntries.filter((e) => e.day > cutoff || notePending.has(e.day + '|' + e.type) || (e.ledger && stillOpen(e.res)));
+    // open：帳本把染色結果寫在還沒出的培養那一行（Sp/C: GNB 1+…），培養其實還沒出
+    const newCul = culEntries.filter((e) => e.day > cutoff || notePending.has(e.day + '|' + e.type) || (e.ledger && (stillOpen(e.res) || e.open)));
     // pending：醫囑有開、報告還沒出；抽血依項目放回各檢驗類別，培養與病原檢驗放 [Pathogen]，影像放 [Image]
     const labPend = new Map();   // group → Map(day → { md, cols:Set, names:Set })
     // res：帳本給的狀態（pending／rejected／not collected）；醫囑推的（沒有帳本時）用 nc 判斷
@@ -428,7 +433,8 @@ const PNLab = (() => {
       g.cols = g.cols.filter((c) => !dropCol(c));
       const allRows = tidyRows(g.rows.map((r) => ({ label: r.label, vals: Object.fromEntries(g.cols.map((c) => [c, r.vals[c] || EMPTY])) })));
       // opts.days：使用者在 Lab 表頭勾選要帶入的抽血日（MMDD 數字）；沒給就是上一篇 [Lab] 最後日期之後的全部
-      const rows = allRows.filter((r) => (pickDays ? pickDays.has(dayNum(dayOf(r.label))) : dayNum(dayOf(r.label)) > cutoff));
+      const alsoHit = (d) => also.has(d) && g.cols.some((c) => also.get(d).some((n) => sameCol(c, n)));
+      const rows = allRows.filter((r) => { const d = dayNum(dayOf(r.label)); return pickDays ? pickDays.has(d) : d > cutoff || alsoHit(d); });
       const whole = [];
       // 骨髓這類一次幾十項的分子檢驗：名字只列前 4 個
       const nameList = (set) => { const a = [...set]; return a.length > 4 ? `${a.slice(0, 4).join(', ')} 等 ${a.length} 項` : a.join(', '); };
@@ -455,7 +461,7 @@ const PNLab = (() => {
       if (t || whole.length) out.push((t || `#. ${name}`) + (whole.length ? '\n' + whole.join('\n') : ''));
     }
     const pad = (md) => String(md).split('/').map((x) => x.padStart(2, '0')).join('/');
-    const pathogen = [...newCul.map((e) => ({ day: e.day, md: pad(e.md), label: e.label, res: e.res || '-', ...(e.no ? { no: e.no } : {}) })), ...culPend.map((e) => ({ ...e, md: pad(e.md) }))].sort((a, b) => a.day - b.day);
+    const pathogen = [...newCul.map((e) => ({ day: e.day, md: pad(e.md), label: e.label, res: e.res || '-', ...(e.no ? { no: e.no } : {}), ...(e.open ? { open: true } : {}) })), ...culPend.map((e) => ({ ...e, md: pad(e.md) }))].sort((a, b) => a.day - b.day);
     // PACS 上 10 天內做了、還沒有報告的檢查：日期與名稱照 PACS 寫
     if (pacsDone) {
       const ord = (n) => Math.floor(n / 100) * 31 + n % 100;
@@ -476,6 +482,7 @@ const PNLab = (() => {
     // text：整份（給批次輸出）；lab／pathogen／image：分開的三部分（給病程頁工作畫面各自併進對應的段落）
     return { text: parts.filter(Boolean).join('\n') || '（上一篇之後沒有新的檢驗結果）', cutoff, lab, pathogen, image, warn };
   }
-  return { parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol, pathoKey, panelCol, pathoLabel };
+  const sameColName = (a, b) => { const k = (c) => String(c).replace(/[^a-z0-9]/gi, '').toLowerCase(); const x = k(a), y = k(b); return x.length >= 2 && y.length >= 2 && (x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)))); };
+  return { sameColName, parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol, pathoKey, panelCol, pathoLabel };
 })();
 if (typeof module !== 'undefined') module.exports = PNLab; else window.PNLab = PNLab;

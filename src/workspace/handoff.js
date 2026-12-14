@@ -272,7 +272,9 @@
     const pathoE = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7));
     // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
     // 病原各行也換縮寫（K. pneumoniae → Kp、P. aeruginosa → PsA）；上面的 Abx 表不動，免得對不齊
-    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${C.abbreviate(dedupe(e.res))}`);
+    // 同一天只寫一次日期、同類檢驗併一行、照 B/C、U/C、Sp/C、其他排（使用者 2026-12-14）。★ 看併進來的每一項
+    const pg = window.PNLedger.pathoGroups(pathoE.map((e) => ({ ...e, res: C.abbreviate(dedupe(e.res)) })));
+    const patho = window.PNLedger.pathoLines(pg, { mark: (e) => (e.parts || [e]).some((p) => C.pathoPositive(p.label, p.res)) });
     const abxSec = sec('Abx', abxText || (d.abx.err ? '' : '-'));
     const colF = join(abxSec, sec('Pathogen', patho.join('\n')));
 

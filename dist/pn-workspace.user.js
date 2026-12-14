@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.20
+// @version      0.9.23
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -188,6 +188,10 @@ const PNLab = (() => {
     const warn = [];
     const dropCol = (c) => DROP_COLS.has(c) || hidden.has(c);
     const pickDays = opts && Array.isArray(opts.days) ? new Set(opts.days) : null;
+    // opts.also：{ MMDD: [項目名…] }。note 裡還寫著 pending、現在已經有結果的那幾項：那天、有這些欄位的表也一起帶（工作畫面的「補進 [Lab]」）
+    const colKey = (c) => String(c).replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const sameCol = (a, b) => { const x = colKey(a), y = colKey(b); return x.length >= 2 && y.length >= 2 && (x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)))); };
+    const also = new Map(Object.entries((opts && opts.also) || {}).map(([d, ns]) => [+d, ns]));
     const groups = parse(labText);
     const cutoff = lastNoteLabDay(note);
     const allDays = new Set();
@@ -255,11 +259,12 @@ const PNLab = (() => {
     }
     const culEntries = [];
     if (L && cul && cul.lines.length) warn.push(`Lab 資料裡還有 ${cul.lines.length} 行培養（帳本模式不採用）：${cul.lines.slice(0, 2).join(' / ')}`);
-    if (L) for (const e of L.patho) culEntries.push({ day: e.day, md: e.md, label: e.label, type: cultureType(e.label), res: e.res, key: pathoKey(e.label), ledger: true, no: e.no });
+    if (L) for (const e of L.patho) culEntries.push({ day: e.day, md: e.md, label: e.label, type: cultureType(e.label), res: e.res, key: pathoKey(e.label), ledger: true, no: e.no, ...(e.open ? { open: true } : {}) });
     if (cul && !L) for (const l of cul.lines) { const m = l.match(/^\[(\d{1,2})\/(\d{1,2})\]\s*(.+?):\s*(.*)$/); if (m) culEntries.push({ day: +m[1] * 100 + +m[2], md: `${m[1]}/${m[2]}`, label: m[3].replace(/^Spu\/C\b/i, 'Sp/C'), type: cultureType(m[3]), res: m[4], line: l }); }
     for (const e of colEntries) culEntries.push({ ...e, type: cultureType(e.label) });
     const stillOpen = (r) => /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i.test(String(r || '').trim());
-    const newCul = culEntries.filter((e) => e.day > cutoff || notePending.has(e.day + '|' + e.type) || (e.ledger && stillOpen(e.res)));
+    // open：帳本把染色結果寫在還沒出的培養那一行（Sp/C: GNB 1+…），培養其實還沒出
+    const newCul = culEntries.filter((e) => e.day > cutoff || notePending.has(e.day + '|' + e.type) || (e.ledger && (stillOpen(e.res) || e.open)));
     // pending：醫囑有開、報告還沒出；抽血依項目放回各檢驗類別，培養與病原檢驗放 [Pathogen]，影像放 [Image]
     const labPend = new Map();   // group → Map(day → { md, cols:Set, names:Set })
     // res：帳本給的狀態（pending／rejected／not collected）；醫囑推的（沒有帳本時）用 nc 判斷
@@ -440,7 +445,8 @@ const PNLab = (() => {
       g.cols = g.cols.filter((c) => !dropCol(c));
       const allRows = tidyRows(g.rows.map((r) => ({ label: r.label, vals: Object.fromEntries(g.cols.map((c) => [c, r.vals[c] || EMPTY])) })));
       // opts.days：使用者在 Lab 表頭勾選要帶入的抽血日（MMDD 數字）；沒給就是上一篇 [Lab] 最後日期之後的全部
-      const rows = allRows.filter((r) => (pickDays ? pickDays.has(dayNum(dayOf(r.label))) : dayNum(dayOf(r.label)) > cutoff));
+      const alsoHit = (d) => also.has(d) && g.cols.some((c) => also.get(d).some((n) => sameCol(c, n)));
+      const rows = allRows.filter((r) => { const d = dayNum(dayOf(r.label)); return pickDays ? pickDays.has(d) : d > cutoff || alsoHit(d); });
       const whole = [];
       // 骨髓這類一次幾十項的分子檢驗：名字只列前 4 個
       const nameList = (set) => { const a = [...set]; return a.length > 4 ? `${a.slice(0, 4).join(', ')} 等 ${a.length} 項` : a.join(', '); };
@@ -467,7 +473,7 @@ const PNLab = (() => {
       if (t || whole.length) out.push((t || `#. ${name}`) + (whole.length ? '\n' + whole.join('\n') : ''));
     }
     const pad = (md) => String(md).split('/').map((x) => x.padStart(2, '0')).join('/');
-    const pathogen = [...newCul.map((e) => ({ day: e.day, md: pad(e.md), label: e.label, res: e.res || '-', ...(e.no ? { no: e.no } : {}) })), ...culPend.map((e) => ({ ...e, md: pad(e.md) }))].sort((a, b) => a.day - b.day);
+    const pathogen = [...newCul.map((e) => ({ day: e.day, md: pad(e.md), label: e.label, res: e.res || '-', ...(e.no ? { no: e.no } : {}), ...(e.open ? { open: true } : {}) })), ...culPend.map((e) => ({ ...e, md: pad(e.md) }))].sort((a, b) => a.day - b.day);
     // PACS 上 10 天內做了、還沒有報告的檢查：日期與名稱照 PACS 寫
     if (pacsDone) {
       const ord = (n) => Math.floor(n / 100) * 31 + n % 100;
@@ -488,7 +494,8 @@ const PNLab = (() => {
     // text：整份（給批次輸出）；lab／pathogen／image：分開的三部分（給病程頁工作畫面各自併進對應的段落）
     return { text: parts.filter(Boolean).join('\n') || '（上一篇之後沒有新的檢驗結果）', cutoff, lab, pathogen, image, warn };
   }
-  return { parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol, pathoKey, panelCol, pathoLabel };
+  const sameColName = (a, b) => { const k = (c) => String(c).replace(/[^a-z0-9]/gi, '').toLowerCase(); const x = k(a), y = k(b); return x.length >= 2 && y.length >= 2 && (x === y || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)))); };
+  return { sameColName, parse, process, lastNoteLabDay, cultureType, drugOf, pancreasOf, isPathogenCol, pathoKey, panelCol, pathoLabel };
 })();
 if (typeof module !== 'undefined') module.exports = PNLab; else window.PNLab = PNLab;
 
@@ -745,7 +752,7 @@ const PNLedger = (() => {
           if (!txt || (txt === '-' && b.pend.length)) res = b.pend.length ? 'pending' : b.nr.length ? 'not received' : b.rej.length ? 'rejected' : '';
           else if (b.pend.length) res = txt + (b.type === 'cul' ? ' (prelim)' : ' (pending)');
           if (!res) continue;
-          patho.push({ day: numOf(s.t), md: mdOf(s.t), ms: s.t, label: b.label, type: b.type, res, no: s.no });
+          patho.push({ day: numOf(s.t), md: mdOf(s.t), ms: s.t, label: b.label, type: b.type, res, no: s.no, sh: specShort(s.spec) });
           row.where.push(`Pathogen ${b.label}`); wrote++;
         }
         if (!wrote && isPathoSpec(dept) && s.items.some((it) => clean(it.val) && !SKIP_ITEM.test(baseName(it.name)))) audit.push({ no: s.no, dept, msg: '病原科室的檢體沒有寫出任何一行' });
@@ -775,7 +782,7 @@ const PNLedger = (() => {
         if (!rep) {
           for (const b of pathoBuckets(null, p)) {
             const res = b.pend.length ? 'pending' : b.nr.length ? 'not received' : 'rejected';
-            patho.push({ day: numOf(ms), md: mdOf(ms), ms, label: b.label, type: b.type, res, no: p.no });
+            patho.push({ day: numOf(ms), md: mdOf(ms), ms, label: b.label, type: b.type, res, no: p.no, sh: specShort(p.spec) });
             row.where.push(`Pathogen ${b.label} ${res}`);
           }
         }
@@ -796,10 +803,11 @@ const PNLedger = (() => {
         if (!groups.size) row.where.push('略過（只有附屬欄位）');
         for (const [res, g] of groups) {
           if (!fin(ms) || ms < dayStart(now) - LAB_KEEP_DAYS * DAY) { row.where.push(`Lab ${res}（超過 ${LAB_KEEP_DAYS} 天不列）`); continue; }
-          // 退件之後重抽、而且已經有結果：不再寫 rejected
-          if (res === 'rejected') {
+          // 退件、或採了沒送到（not received）之後重抽、而且已經有結果：不再寫。
+          // 17-01 12/09 有一管血氧標了「已採檢」一直沒送，同一天另外抽的血氧已經有結果（2026-12-14）
+          if (res === 'rejected' || res === 'not received') {
             const redo = (specimens || []).some((s) => s.no !== p.no && fin(s.t) && s.t >= p.t - 12 * 3600000 && s.items.some((it) => g.names.some((n) => baseName(it.name).toLowerCase() === n.toLowerCase()) && clean(it.val)));
-            if (redo) { row.where.push('Lab rejected（已重抽）'); continue; }
+            if (redo) { row.where.push(`Lab ${res}（已重抽）`); continue; }
           }
           labPend.push({ day: numOf(ms), md: mdOf(ms), ms, spec: p.spec, cols: g.cols, names: g.names, res, no: p.no, group: D.groupOf ? D.groupOf(g.cols[0], p.spec) : '' });
           row.where.push(`Lab ${res}`);
@@ -839,7 +847,9 @@ const PNLedger = (() => {
           // 培養要同一種（細菌／黴菌／結核）；PCR、抗原這類檢驗只要同種檢體有病原檢體就算收到（Cryptococcal Ag 在黴菌室）
           const fit = (s) => s.ms >= lo && s.ms < hi && re.test(s.spec);
           if (fam === 'test') ok = pathoSpecs.some(fit);
-          else { const s = pathoSpecs.find((x) => fit(x) && x.cap[fam] > 0); ok = !!s; if (s) s.cap[fam]--; }
+          // 取時間最早、還沒被抵掉的那個檢體（醫囑照時間排）。原本取報告頁的第一個（最新的），
+          // 12/10 的痰培養醫囑抵掉 12/13 的痰，12/13 的醫囑就變成 not collected（2026-12-14 17-01）
+          else { const s = pathoSpecs.filter((x) => fit(x) && x.cap[fam] > 0).sort((a, b) => a.ms - b.ms)[0]; ok = !!s; if (s) s.cap[fam]--; }
         } else ok = labSpecs.some((s) => s.ms >= lo && s.ms < hi && re.test(s.spec));
         if (ok) continue;
         const day = numOf(ms);
@@ -871,9 +881,10 @@ const PNLedger = (() => {
       sets.sort((a, b) => (a.site !== 'peri') - (b.site !== 'peri') || a.ms - b.ms || String(a.no).localeCompare(String(b.no)));
       const sites = sets.map((s) => s.site), same = (a) => a.every((x) => x === a[0]);
       // 未發送頁的 B/C 沒寫部位：B/C ×2
-      const siteTxt = !sites.some(Boolean) ? '' : same(sites) && sets.length > 1 ? `${sites[0]} ×${sets.length}` : sites.map((s) => s || '?').join('/');
+      // 「×」存進 HIS 會變成亂碼（2026-12-14 note 裡看到「B/C (peri �2)」），寫 x
+      const siteTxt = !sites.some(Boolean) ? '' : same(sites) && sets.length > 1 ? `${sites[0]} x${sets.length}` : sites.map((s) => s || '?').join('/');
       const res = same(sets.map((s) => s.res)) ? sets[0].res : sets.map((s) => s.res).join('/');
-      patho.push({ day: sets[0].day, md: sets[0].md, ms: Math.min(...sets.map((s) => s.ms)), label: siteTxt ? `B/C (${siteTxt})` : sets.length > 1 ? `B/C ×${sets.length}` : 'B/C', type: 'cul', res, no: sets.map((s) => s.no).join(',') });
+      patho.push({ day: sets[0].day, md: sets[0].md, ms: Math.min(...sets.map((s) => s.ms)), label: siteTxt ? `B/C (${siteTxt})` : sets.length > 1 ? `B/C x${sets.length}` : 'B/C', type: 'cul', res, no: sets.map((s) => s.no).join(','), sh: 'blood' });
     }
     // 同一天同一種併成一行：有長菌的寫菌，都還沒出的寫 pending，都陰性寫 -
     const OPEN = /^(?:pending|rejected|not collected|not received)$/i;
@@ -890,7 +901,23 @@ const PNLedger = (() => {
     for (const m of merged.values()) {
       const pos = [...new Set(m.parts.filter((r) => r !== '-' && !OPEN.test(r)))];
       const res = pos.length ? pos.join('; ') : m.parts.find((r) => /^pending$/i.test(r)) || m.parts.find((r) => OPEN.test(r)) || '-';
-      patho.push({ day: m.day, md: m.md, ms: m.ms, label: m.label, res, no: m.nos.join(',') });
+      patho.push({ day: m.day, md: m.md, ms: m.ms, label: m.label, type: m.type, sh: m.sh, res, no: m.nos.join(',') });
+    }
+    // 染色併進同一天、同一種檢體的培養（使用者 2026-12-14）：痰 GS 併進 Sp/C，AFS 併進 TB/C。
+    // 培養有結果（含初報）就只寫培養；培養還沒出、染色有結果，培養那一行寫染色的結果（Sp/C: GNB 1+; GPB 4+…，
+    // TB/C (sputum): AFS Neg.），標 open（培養還沒出，note 裡這一行之後要換成培養結果）。
+    // 培養被退件時兩行都留；沒有同一天的培養時染色照舊自己一行
+    for (let i = patho.length - 1; i >= 0; i--) {
+      const e = patho[i];
+      const k = e.type === 'stain' && (/^GS\b/.test(e.label) ? 'bact' : /^AFS\b/.test(e.label) ? 'tb' : '');
+      if (!k) continue;
+      const famOf = (l) => (/^TB\/C/.test(l) ? 'tb' : /^Fungus\/C/.test(l) ? 'fungus' : 'bact');
+      const c = patho.find((x) => x !== e && x.type === 'cul' && x.day === e.day && x.sh === e.sh && famOf(x.label) === k);
+      if (!c || /^rejected$/i.test(c.res)) continue;
+      if (/^(?:pending|not received)$/i.test(c.res) && solid(e.res)) { c.res = (k === 'tb' ? 'AFS ' : '') + e.res; c.open = true; }
+      else if (OPEN.test(c.res) && !/^(?:pending|not received)$/i.test(c.res)) continue;
+      c.no = [...new Set(`${c.no},${e.no}`.split(','))].join(',');
+      patho.splice(i, 1);
     }
     // 病原只留這次住院的（使用者 2026-12-08：病原 pending 住院期間都留）。前一次住院還沒出的 TB 培養不算；
     // 急診可能待好幾天才住進來，入院前 7 天內的算這次
@@ -930,7 +957,81 @@ const PNLedger = (() => {
     return ledger;
   }
 
-  return { build, checkLab, ADM_BACK_DAYS, isPathoSpec, isPathoItem, bucketOf, cultureBase, specShort, PATHO_DEPT, LAB_DEPT, LAB_KEEP_DAYS };
+  /* ---------- [Pathogen] 的寫法：同一天寫在一起、同類檢驗併一行（使用者 2026-12-14） ---------- */
+  // 一天的順序：B/C、U/C、Sp/C、其他培養、單獨的染色、PCR panel，再來是下面各組
+  const RANK = [/^B\/C/, /^U\/C/, /^Sp\/C/, /\/C\b/, /^(?:GS|AFS|KOH|India ink)\b/, /PCR$|^Multiplex|^Pneumonia PCR/];
+  // 同類的單項檢驗同一天寫成一行。short：併在一行時的短名稱（Chlamydia pneumoniae IgM → Chlamydia）
+  const GROUPS = [
+    // order：組內的順序（照使用者寫的順序）
+    { key: 'resp', re: /^(?:Influenza|SARS-CoV-2|RSV)\b/i, short: (l) => l, order: [/^Influenza A\+B/i, /^Influenza A/i, /^Influenza/i, /^SARS-CoV-2 PCR/i, /^SARS/i, /^RSV/i] },
+    { key: 'atyp', re: /^(?:Chlamyd|Mycoplasma|Pneumococc|Streptococcus pneumoniae|Legionella)/i, order: [/^Chlamyd/i, /^Mycoplasma/i, /^Pneumococc|^Streptococcus/i, /^Legionella/i] },
+    { key: 'mdro', re: /^(?:CRPA|CRAB|CRE|CRKP|VRE|MRSA) screening$/i, short: (l) => l.replace(/\s+screening$/i, ''), tail: ' screening', order: [/^CRPA/i, /^CRAB/i, /^CRE/i, /^CRKP/i, /^VRE/i, /^MRSA/i] },
+    { key: 'virus', re: /^(?:CMV|EBV)\b/i, order: [/^CMV/i, /^EBV/i] },
+    { key: 'fungal', re: /^(?:Cryptococc|Aspergillus|(?:β|beta)-?D-?glucan|PJP|Pneumocystis)/i, order: [/^Cryptococc/i, /^Aspergillus/i, /glucan/i, /^PJP|^Pneumocystis/i] },
+  ];
+  // 併在一行時的短名稱：只拿掉不影響判讀的字（Chlamydia pneumoniae IgM → Chlamydia IgM、Pneumococcal urine Ag → Pneumococcal Ag、
+  // CMV viral load → CMV）。IgM／IgG／Ag／Ab／PCR 是不同的檢驗，要留（使用者 2026-12-14）
+  const shortOf = (l) => String(l).replace(/^(Chlamydi\w*|Mycoplasma)\s+pneumoniae\b/i, '$1').replace(/\s+urine\s+(Ag|antigen)\b/i, ' Ag').replace(/\s+viral load$/i, '').trim();
+  const OPEN_RES = /^(?:pending|rejected|not collected|not received)$/i;
+  /**
+   * entries：PNLab.process(...).pathogen 這類 [{ day, md, label, res, no?, open? }]（照日期排好）。
+   * 回傳同樣形狀的陣列，多了 body（這一行日期後面的全部文字）、parts（併進來的各項 { label, res }）、keys（比對 note 舊行用的字）。
+   * 同一組的單項檢驗併成一筆：結果都一樣寫「Chlamydia, Mycoplasma, Pneumococcal, Legionella: -」，
+   * 不一樣寫「Influenza A+B: Positive…, SARS-CoV-2: -」。只有一項的照原本的名稱。
+   */
+  function pathoGroups(entries) {
+    const days = new Map();
+    for (const e of entries || []) { const k = e.md; if (!days.has(k)) days.set(k, []); days.get(k).push(e); }
+    const out = [];
+    for (const list of days.values()) {
+      const one = [], grp = new Map();
+      for (const e of list) {
+        const g = GROUPS.find((x) => x.re.test(String(e.label)));
+        if (!g) { one.push({ ...e, body: `${e.label}: ${e.res}`, parts: [{ label: e.label, res: e.res }], keys: [String(e.label)] }); continue; }
+        if (!grp.has(g.key)) grp.set(g.key, { g, list: [] });
+        grp.get(g.key).list.push(e);
+      }
+      const rank = (e) => { const i = RANK.findIndex((re) => re.test(String(e.label))); return i < 0 ? RANK.length : i; };
+      one.sort((a, b) => rank(a) - rank(b));   // 各組接在後面
+      for (const { g, list: ms0 } of [...grp.values()].sort((x, y) => GROUPS.indexOf(x.g) - GROUPS.indexOf(y.g))) {
+        const at = (e) => { const i = (g.order || []).findIndex((re) => re.test(String(e.label))); return i < 0 ? 99 : i; };
+        const ms = ms0.slice().sort((a, b) => at(a) - at(b));
+        // 短名稱撞在一起（Mycoplasma IgM 與 IgG）就那幾項寫回原名，只拿掉 pneumoniae
+        const sh0 = (l) => (g.short ? g.short(l) : shortOf(l));
+        const dup = new Set(ms.map((e) => sh0(e.label)).filter((x, i, a) => a.indexOf(x) !== i));
+        const sh = (l) => (dup.has(sh0(l)) ? String(l).replace(/^(\w+)\s+pneumoniae\b/i, '$1') : sh0(l));
+        if (ms.length === 1) { const e = ms[0]; one.push({ ...e, body: `${e.label}: ${e.res}`, parts: [{ label: e.label, res: e.res }], keys: [sh(e.label)], group: g.key }); continue; }
+        const same = ms.every((e) => e.res === ms[0].res);
+        const body = same ? `${ms.map((e) => sh(e.label)).join(', ')}${g.tail || ''}: ${ms[0].res}` : ms.map((e) => `${sh(e.label)}: ${e.res}`).join(', ');
+        const res = same ? ms[0].res : ms.map((e) => e.res).join(', ');
+        const label = same ? body.slice(0, body.length - ms[0].res.length - 2) : sh(ms[0].label);
+        one.push({ ...ms[0], label, res, body, no: ms.map((e) => e.no).filter(Boolean).join(','), open: ms.some((e) => e.open) || undefined,
+          parts: ms.map((e) => ({ label: e.label, res: e.res })), keys: ms.map((e) => sh(e.label)), group: g.key, pendingAny: ms.some((e) => OPEN_RES.test(e.res)) });
+      }
+      out.push(...one);
+    }
+    return out;
+  }
+  // 一行的排序位置（工作畫面把新的一行插進 note 裡同一天那幾行時用）
+  const pathoRank = (title) => { const t = String(title || ''); if (GROUPS.some((g) => g.re.test(t) || g.re.test(t.split(/,\s*/)[0]))) return RANK.length + 1; const i = RANK.findIndex((re) => re.test(t)); return i < 0 ? RANK.length : i; };
+  /**
+   * 寫成文字：同一天只有第一行寫 <MM/DD>，其他行縮排對齊（使用者 2026-12-14）。
+   * opts.mark(e) 為真的那一行行首加「★」（交班單的陽性；續行是 ★ 加縮排，Sheet 拿掉 ★ 之後仍然對齊）；
+   * opts.after(e) 回傳要接在那一行底下的行（藥敏），前面多縮排兩格。
+   */
+  function pathoLines(groups, opts) {
+    const o = opts || {}, out = [];
+    let last = null;
+    for (const e of groups || []) {
+      const head = `<${e.md}> `, pad = ' '.repeat(head.length);
+      const first = e.md !== last; last = e.md;
+      out.push(`${o.mark && o.mark(e) ? '★' : ''}${first ? head : pad}${e.body || `${e.label}: ${e.res}`}`);
+      if (o.after) for (const l of o.after(e) || []) out.push(pad + '  ' + String(l).replace(/^\s+/, ''));
+    }
+    return out;
+  }
+
+  return { pathoGroups, pathoLines, pathoRank, build, checkLab, ADM_BACK_DAYS, isPathoSpec, isPathoItem, bucketOf, cultureBase, specShort, PATHO_DEPT, LAB_DEPT, LAB_KEEP_DAYS };
 })();
 if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedger = PNLedger;
 
@@ -3614,12 +3715,17 @@ const PNW_HIS = (() => {
     // 報告頁一個檢體一個 logInGroup：科室、單號、檢體、採檢、最後報告，後面接一張 DetailedSheet
     // summary 只用 Lab 科室的檢體做（病原科室的整個檢體、其他科室裡的 HIV／梅毒這類項目先拿掉），
     // 病原由檢驗帳本（PNLedger）照單號寫，培養不會再被分到 Lab
-    async function labs(days) {
-      const span = Math.max(14, Math.min(120, Math.round(days || 14)));
+    // opts.pathoDays：培養與病原檢驗要抓多遠（工作畫面抓到入院，[Pathogen] 用）。Lab 的表格與帳本的 Lab 檢體照舊只到 days，
+    // 比 days 早的檢體只留病原的部分（使用者 2026-12-14）
+    async function labs(days, opts) {
+      const labSpan = Math.max(14, Math.min(120, Math.round(days || 14)));
+      const span = Math.max(labSpan, Math.min(120, Math.round((opts && opts.pathoDays) || 0)));
+      const labFrom = dayStart((+new Date()) - (labSpan - 1) * DAY);
       const url = `${ORIGIN}/WebApplication/ElectronicMedicalReportViewer/MedicalReportContent.aspx?SESSION=${encodeURIComponent(P.SESSION)}&PatClass=I&WardCode=${encodeURIComponent(P.ward)}&ChartNo=${encodeURIComponent(P.chart)}&HospitalCode=T0&Seed=&IntervalDay=-${span - 1}`;
       const doc = parse((await getHtml(url)).html);
-      const specimens = specimensOf(doc);
-      const labDoc = window.PNLedger ? labOnly(doc) : doc;
+      const L0 = window.PNLedger, dep0 = { pathoKey: window.PNLab && window.PNLab.pathoKey };
+      const specimens = specimensOf(doc).map((s) => (!(s.t < labFrom) || !L0 || L0.isPathoSpec(s.dept) ? s : { ...s, items: s.items.filter((it) => L0.isPathoItem(it.name, dep0)) })).filter((s) => s.items.length);
+      const labDoc = window.PNLedger ? labOnly(doc, labFrom) : doc;
       const s = window.PNLabSummary ? window.PNLabSummary.structured(labDoc, P.sex) : null;
       return { summary: s, micro: micro(doc), specimens };
     }
@@ -3642,14 +3748,15 @@ const PNW_HIS = (() => {
       });
     }
     // 拿掉病原的報告頁複本：病原科室的檢體整段刪掉（標頭到下一個標頭之前），其他科室只刪病原項目那幾列
-    function labOnly(doc) {
+    function labOnly(doc, labFrom) {
       const L = window.PNLedger, PL = window.PNLab;
       const dep = { pathoKey: PL && PL.pathoKey };
       const copy = doc.cloneNode(true);
       for (const head of [...copy.querySelectorAll('div.logInGroup')]) {
         const dept = (txt(head).match(/科室:\s*(\S+)/) || [])[1] || '';
         const sheet = sheetOf(head);
-        let drop = L.isPathoSpec(dept);
+        // 比 Lab 的範圍早的檢體：整段不放進 Lab 表格（只為了病原才抓這麼遠）
+        let drop = L.isPathoSpec(dept) || tsOf((txt(head).match(/採檢:\s*([\d/]+\s+[\d:]+)/) || [])[1]) < labFrom;
         if (!drop && sheet) {
           const rs = sheetRows(sheet), bad = rs.filter((r) => L.isPathoItem(txt(r.cells[0]), dep));
           bad.forEach((r) => r.remove());
@@ -4502,7 +4609,9 @@ const PNW_HANDOFF_CORE = (() => {
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
     if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
-    if (/\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
+    // 培養還沒出、那一行寫的是染色結果（Sp/C: PMNs…、TB/C: AFS Neg.，檢驗帳本 2026-12-14）也照染色判斷
+    const stainy = /^AFS\b|\bPMNs?\b|\bEpi\.|Squamous|\bG[PN][BC]\b/.test(s);
+    if (stainy || /\bGS\b|gram|stain|\bAFS\b|acid/i.test(String(label || ''))) return /\bG[PN][CB]|cocci|bacill|yeast|budding|hyph|fung|\bAFB\b|organism/i.test(s);
     return true;
   }
 
@@ -5903,7 +6012,11 @@ const PNW_VIEW = (() => {
       const OPEN_RES = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i;
       const recentDays = new Set(Array.from({ length: 8 }, (_, i) => { const t = new Date(now() - i * DAY); return (t.getMonth() + 1) * 100 + t.getDate(); }));
       // 整批：近 7 天的結果，和還沒出的（pending、not collected…）
-      const pathogenText = () => pall.filter((e) => recentDays.has(e.day) || OPEN_RES.test(String(e.res))).map(pLine).join('\n');
+      // 同一天寫在一起、同類檢驗併一行（使用者 2026-12-14）；藥敏接在那一行底下
+      const pathogenText = () => {
+        const list = pall.filter((e) => recentDays.has(e.day) || e.open || OPEN_RES.test(String(e.res)));
+        return window.PNLedger.pathoLines(window.PNLedger.pathoGroups(list), { after: (e) => sensOf(e.no) }).join('\n');
+      };
       // 單一培養列的插入：帳本裡包含這個檢體單號的那一行（例如同一天的 B/C 整行）；對不到才用單檢體的寫法
       const rowNote = (c) => { const no = (c.e && c.e.no) || c.no; const e = no && pall.find((x) => String(x.no || '').split(',').includes(no) && /\/C\b/.test(x.label)); return e ? pLine(e) : cxNote(c); };
       let h = secOpen('cx', '培養與藥敏', `<span class="tag pending">${pending.length} 份未發</span><span class="tag grown">${grown.length} 份有長</span><span class="sp"></span>${C.length || ptests.length ? insBtn(pathogenText, '[Pathogen] 近 7 天的結果與還沒出的（和補進 [Pathogen] 同一個格式）', 'Pathogen') : ''}`);
@@ -6414,6 +6527,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
   // 用 execCommand 寫入，Ctrl+Z 才復原得回來，HIS 自己掛的 input 事件也收得到
   function typeInto(ta, s, e, text) {
+    // 試跑（__pnw.dryRun）用的假欄位：直接改字，不碰頁面上的任何欄位
+    if (ta.__dry) { ta.value = ta.value.slice(0, s) + text + ta.value.slice(e); return; }
     typing = true;
     try {
       ta.focus();
@@ -6460,18 +6575,64 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const day = new Date(y, mon - 1, +m[2]).getTime();
     return { day, hm, ms: day + (hm == null ? 0 : hm * 60000) };
   }
+  // Lab 的狀態字：整天一行「12/11  pending (HbA1c…)」，或表格裡的一格
+  const STATUS = /^(?:pending|not received|rejected|not collected)$/i;
+  const STATUS_LINE = /^\s*(\d{1,2})\/(\d{1,2})\s+(pending|not received|rejected|not collected)\b/i;
+  /**
+   * [Lab] 段裡已經不成立的狀態：帳本（未發送頁與醫囑都有載入）近 7 天沒有那一天、那個狀態的檢驗了。
+   * 回傳 { drop: 整天那一行的行號, also: { MMDD: [要重新帶結果的項目…] }, states: 拿掉的那幾行的狀態 }。超過 7 天的不動（帳本只留一週，看不出來）
+   */
+  function staleLab(lines) {
+    const L = M.ledger ? M.ledger() : null, out = { drop: [], also: {}, states: [] };
+    if (!L || !L.pendingLoaded) return out;
+    const labAt = lines.findIndex((l) => /^\s*\[Lab\]/i.test(l));
+    if (labAt < 0) return out;
+    const today = HIS.dayStart(+new Date());
+    const still = (day, state) => (/not collected/i.test(state) ? !L.ordersLoaded || L.uncollected.some((u) => u.kind === 'lab' && u.day === day)
+      : L.labPend.some((e) => e.day === day && e.res.toLowerCase() === state.toLowerCase()));
+    const add = (day, names) => { if (names.length) out.also[day] = [...new Set([...(out.also[day] || []), ...names])]; };
+    let head = null;                                         // 目前這張表的表頭（欄位名稱與位置）
+    for (let i = labAt + 1; i < lines.length; i++) {
+      if (/^\s*\[[A-Za-z]/.test(lines[i]) || /^\s*==/.test(lines[i])) break;
+      const k = rowKey(lines[i]);
+      if (!k) { head = /^\s+\S/.test(lines[i]) ? [...lines[i].matchAll(/\S+/g)].map((x) => ({ k: x[0], at: x.index })) : /^#\./.test(lines[i].trim()) ? null : head; continue; }
+      if (k.day < today - 7 * DAY) continue;
+      const day = numOf(k.day), m = lines[i].match(STATUS_LINE);
+      if (m) {
+        // 「12/11  pending (HbA1c, Cortisol DL…)」：括號裡的項目（「等 N 項」不算）
+        // pending 的日子是登記日，前一晚抽的檢體（12/10 20:57 抽、12/11 登記）結果在前一天，前一天也帶
+        if (!still(day, m[3])) {
+          const ns = ((lines[i].match(/\(([^)]*)\)\s*$/) || [])[1] || '').replace(/\s*等\s*\d+\s*項$/, '').split(/,\s*/).filter(Boolean);
+          out.drop.push(i); out.states.push(m[3]); add(day, ns); add(numOf(k.day - DAY), ns);
+        }
+        continue;
+      }
+      // 表格裡寫 pending 的格子：那一欄的名稱
+      if (!head) continue;
+      for (const sm of lines[i].matchAll(/\b(pending|not received|rejected|not collected)\b/gi)) {
+        if (still(day, sm[1])) continue;
+        const col = head.filter((c) => c.at <= sm.index).pop();
+        if (col) add(day, [col.k]);
+      }
+    }
+    return out;
+  }
   /** 把新結果併進 ta 的 [Lab] 段。回傳 { done: 補了哪些表, why: 沒補的原因, insert: 找不到 [Lab] 段時可另外插入的文字 }，不自己顯示訊息 */
   function labMergeInto(ta) {
     const labText = view.labText();
     if (!labText) return { done: [], why: '檢驗資料還沒載入，或近 14 天沒有檢驗' };
     const now = new Date();
     const pacsAll = (M.pacs || []).map((p) => { const d = new Date(p.ms); return { day: (d.getMonth() + 1) * 100 + d.getDate(), title: p.title }; });
-    // 工作畫面「項目」裡隱藏的檢驗不帶；表頭勾了哪幾天就只帶那幾天（沒改過勾選時＝上一篇 [Lab] 之後的全部）
-    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), unconfirmed: unconfirmedList(), pacsDone: pacsDone(), ledger: M.ledger() });
-    // res.lab 只有檢驗表格；影像與培養另外由 datedMergeInto() 寫進 [Image]、[Pathogen] 段
-    if (!res.lab) return { done: [], why: '[Lab] 已經是最新的，沒有可以補的結果' };
-    const sections = res.lab.split(/\n(?=#\. )/).map((blk) => { const ls = blk.split('\n'); return { title: ls[0].replace(/^#\.\s*/, '').replace(/:\s*$/, ''), lines: ls.slice(1) }; });
     const lines = ta.value.replace(/\r/g, '').split('\n');
+    // note 裡還寫著 pending／not received…、但檢驗帳本已經沒有這個狀態（結果出來了、或已重抽）：
+    // 整天的那一行拿掉、那天的結果補進來；表格裡寫 pending 的格子換成結果（使用者 2026-12-14：「12/11  pending (HbA1c…)」結果早就出了）
+    const st = staleLab(lines);
+    for (const i of st.drop.slice().reverse()) lines.splice(i, 1);
+    // 工作畫面「項目」裡隱藏的檢驗不帶；表頭勾了哪幾天就只帶那幾天（沒改過勾選時＝上一篇 [Lab] 之後的全部）
+    const res = window.PNLab.process(labText, ta.value, (M.orders && M.orders.rows) || [], pacsAll, (now.getMonth() + 1) * 100 + now.getDate(), { hide: view.labHidden(), days: view.labPicked(), also: st.also, unconfirmed: unconfirmedList(), pacsDone: pacsDone(), ledger: M.ledger() });
+    // res.lab 只有檢驗表格；影像與培養另外由 datedMergeInto() 寫進 [Image]、[Pathogen] 段
+    if (!res.lab && !st.drop.length) return { done: [], why: '[Lab] 已經是最新的，沒有可以補的結果' };
+    const sections = (res.lab || '').split(/\n(?=#\. )/).filter((blk) => blk.trim()).map((blk) => { const ls = blk.split('\n'); return { title: ls[0].replace(/^#\.\s*/, '').replace(/:\s*$/, ''), lines: ls.slice(1) }; });
     const labAt = lines.findIndex((l) => /^\s*\[Lab\]/i.test(l));
     if (labAt < 0) return { done: [], why: '找不到 [Lab] 段', insert: res.lab };
     const secEnd = () => { let e = labAt + 1; while (e < lines.length && !/^\s*\[[A-Za-z]/.test(lines[e]) && !/^\s*==/.test(lines[e])) e++; while (e > labAt + 1 && !lines[e - 1].trim()) e--; return e; };
@@ -6506,7 +6667,29 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       const have = new Set(old.map((l) => l.trim().split(/\s{2,}/)[0]));
       // 同一天已經有一列（不管有沒有寫時間）就不再加，避免「12/01」出現兩次
       const dup = (l) => { const k = rowKey(l); return !!k && old.some((o) => { const q = rowKey(o); return q && q.day === k.day && (q.hm == null || k.hm == null || q.hm === k.hm); }); };
+      // 同一天已經有一列、裡面寫 pending 的格子：同一個欄位現在有結果就換掉（只換那一格）
+      let filled = 0;
+      if (st.drop.length || Object.keys(st.also).length) {
+        const cellAt = (l, j) => l.slice(cols[j].at, j + 1 < cols.length ? cols[j + 1].at : undefined).trim();
+        for (let i = hAt + 2; i < end; i++) {
+          const k = rowKey(lines[i]);
+          if (!k || !cols.length || !cols.some((c, j) => STATUS.test(cellAt(lines[i], j)))) continue;
+          // 同一天可能有好幾列（18:28、20:57 各抽一次）：取那一欄第一個有值的
+          const nls = sec.lines.slice(1).filter((l) => { const q = rowKey(l); return q && q.day === k.day; }).map((l) => l.trim().split(/\s{2,}/)).filter((p) => p.length === newCols.length + 1);
+          if (!nls.length) continue;
+          let row = lines[i].slice(0, cols[0].at).replace(/\s+$/, ''), n = 0;
+          cols.forEach((c, j) => {
+            let v = cellAt(lines[i], j);
+            const ni = newCols.findIndex((x) => window.PNLab.sameColName(x, c.k));
+            const nv = ni < 0 ? '' : (nls.map((p) => p[ni + 1]).find((x) => x && !STATUS.test(x) && x !== '-') || '');
+            if (STATUS.test(v) && nv) { v = nv; n++; }
+            row = row.padEnd(Math.max(c.at, row.length + (j ? 2 : 1))) + (v || '-');
+          });
+          if (n) { lines[i] = row; filled += n; }
+        }
+      }
       const rows = sec.lines.slice(1).filter((l) => l.trim() && !have.has(l.trim().split(/\s{2,}/)[0]) && !dup(l));
+      if (filled && !rows.length) done.push(sec.title);
       if (!rows.length) continue;
       // 照日期（與時間）插在對的位置：11/29、12/01 之間補 11/30，而不是接在 12/01 後面
       const putSorted = (row) => {
@@ -6530,6 +6713,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       }
       done.push(sec.title);
     }
+    if (st.drop.length) done.push(`拿掉 ${st.drop.length} 行已出結果的 ${[...new Set(st.states)].join('／')}`);
     if (!done.length) return { done: [], why: '新的結果已經都在 [Lab] 裡了' };
     const top = ta.scrollTop;
     typeInto(ta, 0, ta.value.length, lines.join('\n'));
@@ -6594,14 +6778,20 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   /** 培養與病原檢驗（含流感、新冠快篩）：近 14 天的結果與還沒發的。
    *  fresh（值得新增一行）＝還在 pending、上一篇之後才採檢，或採檢較早但上一篇之後才發報告（培養常常隔幾天才有結果） */
   function pathogenEntries() {
-    const since = numOf(sinceMs()), out = [];
+    const out = [];
     const base = fin(M.base) ? M.base : (+new Date()) - DAY;
     const lateDays = new Set((M.micro || []).filter((e) => fin(e.reported) && e.reported > base && fin(e.t)).map((e) => numOf(e.t)));
-    for (const e of pnProcess(view.labText()).pathogen) {
-      const text = String(e.res || '').trim() || '-', pending = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i.test(text);
-      out.push({ md: e.md, title: String(e.label).trim(), text, pending, fresh: pending || e.day >= since || lateDays.has(e.day) });
+    const OPEN = /(?:^|\/)(?:pending|not collected|not received|rejected)(?:\/|$)|\((?:prelim|pending)\)(?:\/|$)/i;
+    const raw = pnProcess(view.labText()).pathogen;
+    // 同一天寫在一起、同類檢驗併一行（使用者 2026-12-14）；pathoGroups 已照日期與 B/C、U/C、Sp/C、其他排好
+    const list = window.PNLedger && window.PNLedger.pathoGroups ? window.PNLedger.pathoGroups(raw) : raw.map((e) => ({ ...e, parts: [{ label: e.label, res: e.res }] }));
+    for (const e of list) {
+      const text = String(e.res || '').trim() || '-';
+      const pending = (e.parts || [{ res: text }]).some((p) => OPEN.test(String(p.res || '').trim()));
+      // fresh：一定要帶的（還沒出、或上一篇之後才發報告）。其他的看 note 的 [Pathogen] 段已經寫到哪一天（datedMergeInto）
+      out.push({ md: e.md, title: String(e.label).trim(), text, body: e.body, keys: e.keys, group: e.group, open: !!e.open, pending, fresh: pending || !!e.open || lateDays.has(e.day) });
     }
-    return out.sort((x, y) => dayKey(x.md) - dayKey(y.md));
+    return out;
   }
   const IMAGE = {
     name: '[Image]', head: /^\s*\[Images?\]/i, legacy: /^#\.\s*Image:?\s*$/i, after: [/^\s*\[Lab\]/i],
@@ -6609,7 +6799,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     none: '上一篇之後沒有新的影像', same: '[Image] 已經是最新的', noAnchor: 'note 裡沒有 [Lab] 段可以接',
   };
   const PATHOGEN = {
-    name: '[Pathogen]', head: /^\s*\[Pathogens?\]/i, legacy: /^#\.\s*Culture:?\s*$/i, after: [/^\s*\[(?:Abx|Antibiotics?)\]/i, /^\s*\[Lab\]/i], loose: true,
+    name: '[Pathogen]', head: /^\s*\[Pathogens?\]/i, legacy: /^#\.\s*Culture:?\s*$/i, after: [/^\s*\[(?:Abx|Antibiotics?)\]/i, /^\s*\[Lab\]/i], loose: true, grouped: true,
     none: '上一篇之後沒有新的培養或病原檢驗', same: '[Pathogen] 已經是最新的', noAnchor: 'note 裡沒有 [Abx] 或 [Lab] 段可以接',
   };
   /**
@@ -6622,7 +6812,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
    */
   function datedMergeInto(ta, entries, spec, endOk) {
     const lines = linesOf(ta);
-    const fresh = entries.filter((en) => en.fresh);
+    // [Pathogen]（spec.grouped）：沒有這一段時整個住院的都帶（使用者 2026-12-14：6-1 note 沒有這段，帶入只出現 5 行 pending）
+    const fresh = spec.grouped && !block(lines, spec.head) ? entries : entries.filter((en) => en.fresh);
     const legacyAt = () => lines.findIndex((l) => spec.legacy.test(l.trim()));
     let li = legacyAt(), le = li;
     if (li >= 0) { le = li + 1; while (le < lines.length && DATED.test(lines[le])) le++; }
@@ -6650,21 +6841,86 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     let moved = 0, reformatted = 0;
     for (const l of carried) { lines.splice(b.to, 0, l.replace(/^(\s*)\[(\d{1,2}\/\d{1,2})\]/, '$1<$2>')); b.to++; moved++; }
     for (let i = b.from; i < b.to; i++) { const n = lines[i].replace(/^(\s*)\[(\d{1,2}\/\d{1,2})\]/, '$1<$2>'); if (n !== lines[i]) { lines[i] = n; reformatted++; } }
-    const same = (line, en) => {
-      const m = line.match(DATED); if (!m || +m[1] * 100 + +m[2] !== dayKey(en.md)) return false;
-      const have = normTitle(m[3]), want = normTitle(en.title), label = have.split(':')[0];
+    // 一行的日期：<MM/DD> 開頭，或縮排的續行（同一天只有第一行寫日期，使用者 2026-12-14）沿用上一行的日期
+    const recs = () => {
+      const out = []; let day = -1;
+      for (let i = b.from; i < b.to; i++) {
+        const l = lines[i], m = l.match(DATED);
+        if (m) { day = +m[1] * 100 + +m[2]; out.push({ i, day, body: m[3], head: true }); }
+        else if (/^\s+\S/.test(l) && day >= 0) out.push({ i, day, body: l.trim(), head: false });
+        else if (l.trim()) day = -1;
+      }
+      return out;
+    };
+    const titleOf = (body) => String(body).split(/:\s/)[0];
+    const word1 = (s) => String(s).trim().split(/\s+/)[0].toLowerCase();
+    // 一行裡提到的各項（「Chlamydia, Mycoplasma: -」「Influenza A+B: Positive…, SARS-CoV-2: -」）的第一個字
+    const segWords = (body) => String(body).split(/,\s+/).map((x) => word1(x.split(/:\s?/)[0])).filter(Boolean);
+    const sameBody = (body, day, en) => {
+      if (day !== dayKey(en.md)) return false;
+      const have = normTitle(body), want = normTitle(en.title), label = have.split(':')[0];
       // B/C 一天只寫一行（各套部位寫在括號裡），部位組合會隨新的一套登記而變，舊寫法「B/C (peripheral)」也算同一行
-      if (/^b\/c/.test(have) && /^b\/c/.test(want)) return true;
+      if (/^b\/c/.test(have) && /^b\/c/.test(want)) return true;
+      // 併成一行的檢驗（Chlamydia, Mycoplasma…）：舊行提到其中任何一項就算同一行（舊寫法一項一行的也算）
+      if (en.group) { const ws = new Set(titleOf(body).toLowerCase().split(/[\s,]+/).concat(segWords(body))); return (en.keys || []).some((k) => ws.has(word1(k))); }
       return have.startsWith(want) || (!!spec.loose && label.length >= 3 && want.startsWith(label));
     };
+    const same = (line, en) => { const m = line.match(DATED); return !!m && sameBody(m[3], +m[1] * 100 + +m[2], en); };
+    // 段落裡已經寫到哪一天：結果行（不算 pending／not collected 這類）最晚的日期。比它晚的都算新的，
+    // 和 [Lab] 看最後日期一樣；段落裡只有 pending 行（或空的）就整個住院的都帶。上一篇之後才發報告的另外由 en.fresh 帶
+    const OPEN_LINE = /(?:^|[:/,]\s*)(?:pending|not collected|not received|rejected)\)?\s*$/i;
+    const nowNum0 = numOf(+new Date()), ordD = (d) => (d > nowNum0 + 1 ? d - 1300 : d);
+    const cut = spec.grouped ? Math.max(-Infinity, ...recs().filter((r) => !OPEN_LINE.test(r.body.trim())).map((r) => ordD(r.day))) : null;
+    const eligible = (en) => en.fresh || (cut !== null && ordD(dayKey(en.md)) > cut);
+    const STAINY = /\bPMNs?\b|\bEpi\.|Squamous|\bG[PN][BC]\b|\bG[PN] coccobacilli|^AFS\b/;
+    const rankOf = (t) => (window.PNLedger && window.PNLedger.pathoRank ? window.PNLedger.pathoRank(t) : 0);
+    const nowNum = numOf(+new Date());
+    const ordDay = (d) => (d > nowNum + 1 ? d - 1300 : d);              // 比今天晚的月日是去年
     let added = 0, updated = 0;
     for (const en of entries) {
-      const line = `<${en.md}> ${en.title}: ${en.text}`;
-      let hit = -1; for (let i = b.from; i < b.to; i++) if (same(lines[i], en)) { hit = i; break; }
-      if (hit < 0) { if (en.fresh && !stay.some((l) => same(l, en))) { lines.splice(b.to, 0, line); b.to++; added++; } }
-      // 原本寫 pending／not collected、現在有結果；或原本 not collected、現在已收檢體（pending）
-      else if ((!en.pending && /(?:pending|not collected)\)?\s*$/i.test(lines[hit].trim())) || (/^pending$/i.test(en.text) && /not collected\)?\s*$/i.test(lines[hit].trim()))
-        || (/^B\/C/.test(en.title) && /(?:^|\/|:\s*)(?:pending|not collected)(?:\/|\)?\s*$)/i.test(lines[hit].trim()) && lines[hit].trim() !== line)) { lines[hit] = line; updated++; }
+      const body = en.body || `${en.title}: ${en.text}`;
+      const line = `<${en.md}> ${body}`;
+      const rs = recs();
+      const hit = rs.find((r) => sameBody(r.body, r.day, en));
+      if (!hit) {
+        if (!eligible(en) || stay.some((l) => same(l, en))) continue;
+        const d = dayKey(en.md), pad = ' '.repeat(`<${en.md}> `.length);
+        const dayRs = spec.grouped ? rs.filter((r) => r.day === d) : [];
+        if (dayRs.length) {
+          // 同一天已經有幾行：照 B/C、U/C、Sp/C、其他的順序插進去，日期只留在第一行
+          const nxt = dayRs.find((r) => rankOf(titleOf(r.body)) > rankOf(en.title));
+          if (nxt && nxt.head) {
+            // 排在這一天的第一行前面：新的這行寫日期，原本的第一行改成縮排的續行（舊寫法每行都有日期的，只是插一行有日期的）
+            if (nxt === dayRs[0]) { const m = lines[nxt.i].match(/^(\s*)([\[<]\d{1,2}\/\d{1,2}[\]>]\s*)/); lines[nxt.i] = m[1] + ' '.repeat(m[2].length) + lines[nxt.i].slice(m[0].length); }
+            lines.splice(nxt.i, 0, line);
+          } else if (nxt) lines.splice(nxt.i, 0, pad + body);
+          else { let at = dayRs[dayRs.length - 1].i + 1; while (at < b.to && /^\s+\S/.test(lines[at]) && !DATED.test(lines[at])) at++; lines.splice(at, 0, pad + body); }
+        } else {
+          // 新的一天：照日期插（舊的寫法一行一個日期，也照日期找位置）
+          const later = spec.grouped ? rs.find((r) => r.head && ordDay(r.day) > ordDay(d)) : null;
+          lines.splice(later ? later.i : b.to, 0, line);
+        }
+        b.to++; added++;
+        continue;
+      }
+      const old = hit.body.trim();
+      const pending = /(?:pending|not collected)\)?\s*$/i.test(old);
+      const segs = segWords(old);
+      const ownLine = !!en.group && segs.length > 0 && segs.every((w) => (en.keys || []).some((k) => word1(k) === w));
+      // 這次多出來的項目，note 同一天另一行已經寫了（舊寫法一項一行）：不換，免得重複
+      const grew = ownLine && (en.keys || []).length > segs.length
+        && !(en.keys || []).filter((k) => !segs.includes(word1(k))).every((k) => rs.some((r) => r !== hit && r.day === hit.day && segWords(r.body).includes(word1(k))));
+      const swap =
+        // 原本寫 pending／not collected、現在有結果；或原本 not collected、現在已收檢體（pending）
+        (!en.pending && pending) || (/^pending$/i.test(en.text) && /not collected\)?\s*$/i.test(old))
+        || (/^B\/C/.test(en.title) && /(?:^|\/|:\s*)(?:pending|not collected)(?:\/|\)?\s*$)/i.test(old) && old !== body)
+        // 併成一行的檢驗：舊行只寫這一組的項目，而且還有 pending、或這次多了項目
+        || (ownLine && old !== body && (/pending|not collected/i.test(old) || grew))
+        // 培養還沒出時寫的是染色結果（Sp/C: GNB 1+…）；培養出來了就換成培養結果
+        || (/\/C\b/.test(en.title) && !en.open && !en.pending && old !== body && STAINY.test(old.split(/:\s/).slice(1).join(': ')));
+      if (!swap) continue;
+      const pre = (lines[hit.i].match(hit.head ? /^\s*[\[<]\d{1,2}\/\d{1,2}[\]>]\s*/ : /^\s*/) || [''])[0];
+      lines[hit.i] = pre + body; updated++;
     }
     if (!added && !updated && !moved && !reformatted) return { added: 0, updated: 0, moved: 0, why: fresh.length || b.to > b.from ? spec.same : spec.none };
     const top = ta.scrollTop;
@@ -6861,7 +7117,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     switch (kind) {
       case 'abx': { const a = view.abxItems(); return a.items.length ? { title: '[Abx]', items: [{ label: '更新 [Abx]', act: abxMerge, main: true, tip: '已經寫的那一行換成最新的劑量與天數，「| Emp. for PnA」這類說明保留；還在用但沒寫的補上' }, { label: '整個住院期間', text: a.all }, ...a.items] } : { title: '[Abx]', hint: M.loading.has('abx') ? '抗生素載入中…' : '這次住院沒有抗生素紀錄' }; }
       case 'lab': return { title: '[Lab]', items: [{ label: '補進 [Lab]（照日期排）', act: labMerge, main: true, tip: '把 [Lab] 最後日期之後的新結果（或在 Lab 表頭勾的抽血日）照日期插進表格' }, { label: '新抽血日的表格', text: () => view.labNewText().text }], hint: '要補較早的日子：在右邊 Lab 表頭「帶入」勾那一天' };
-      case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.title}: ${e.text}`, text: `<${e.md}> ${e.title}: ${e.text}` }))] }; }
+      case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.body || `${e.title}: ${e.text}`}`, text: `<${e.md}> ${e.body || `${e.title}: ${e.text}`}` }))] }; }
       case 'image': { const es = imageEntries(); const all = (M.pacs || []).slice(0, 8).map((p) => ({ label: `${mdOf(p.ms)} ${p.title}`, text: `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 600)}` })); return { title: '[Image]', items: [{ label: '補進 [Image]', act: () => mergeSection(IMAGE, imageEntries, '報告'), main: true }, ...all], hint: es.length ? '' : '上一篇之後沒有新的影像' }; }
       case 'vs': return { title: 'V/S', items: [vs.text && { label: `V/S（${vs.when.trim()}）`, text: vs.text, main: true }, { label: 'I/O', text: () => view.ioText() }].filter(Boolean) };
       case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
@@ -6986,7 +7242,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       nt,
       `【工作畫面資料，${today} 擷取】`,
       sec('V/S', vs.text), sec('I/O', view.ioText()), sec('Abx', a.all),
-      sec('Pathogen', pathogenEntries().map((e) => `<${e.md}> ${e.title}: ${e.text}`).join('\n')),
+      sec('Pathogen', window.PNLedger.pathoLines(pathogenEntries()).join('\n')),
       sec('Tube', view.tubesText().text), sec('Image', pacs), sec('Meds', view.medItems().map((m) => m.text).join('\n')),
       sec('Lab', view.labText()),
     ].filter(Boolean).join('\n\n');
@@ -7043,7 +7299,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
   // 各來源各自載入、各自更新畫面。span：目前抓了幾天（時間軸或 Lab 的天數調大時只重抓需要的那幾個來源）
   let loadSeq = 0, S = HIS.sources(P), tLoad = 0;
-  const span = { vit: 7, lab: 14 };
+  // 培養與病原檢驗抓到入院前 7 天（急診）為止，最少 14 天、最多 60 天：[Pathogen] 要整個住院的
+  // （使用者 2026-12-14：6-1 住了七週，只抓 14 天時 11 月的 B/C、U/C 都帶不進來）。Lab 表格與 pending 照舊 14 天
+  const admMs0 = HIS.tsOf(P.adm ? P.adm + ' 00:00' : '');
+  const span = { vit: 7, lab: 14, patho: fin(admMs0) ? Math.max(14, Math.min(60, Math.ceil(((+new Date()) - admMs0) / DAY) + 8)) : 14 };
   const seqOf = {};
   function part(key, fn, apply) {
     const my = (seqOf[key] = (seqOf[key] || 0) + 1), gen = loadSeq;
@@ -7081,7 +7340,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       throw new Error(note || '生命徵象抓取失敗');
     }, (v) => { M.vitals = v.vitals; M.weights = v.weights; M.vitalsNote = v.note || ''; if (v.note) console.warn('[pn-workspace] 生命徵象只有近 2 天：', v.note); }),
     io: () => part('io', () => S.io(span.vit), (v) => { M.io = v; }),
-    labs: () => part('labs', () => S.labs(span.lab), (v) => { M.labs = v; M.micro = v.micro; }),
+    labs: () => part('labs', () => S.labs(span.lab, { pathoDays: span.patho }), (v) => { M.labs = v; M.micro = v.micro; }),
     pending: () => part('pending', S.pending, (v) => { M.pending = v; }),
     abx: () => part('abx', S.abx, (v) => { M.abx = v; }),
     orders: () => part('orders', S.orders, (v) => { M.orders = v; }),
@@ -7159,7 +7418,14 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     document.documentElement.classList.remove('pnw-on', 'pnw-nolist');
     document.documentElement.style.removeProperty('--pnw-w');
   };
-  window.__pnw = { M, destroy, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
+  // 試跑「補進 [Lab]」＋[Pathogen]：用一份文字的複本，不碰頁面上的欄位（院內驗證用）
+  function dryRun(text) {
+    const ta = { __dry: true, value: String(text || ''), id: 'dry', scrollTop: 0, readOnly: false, disabled: false, setSelectionRange() {} };
+    const lab = labMergeInto(ta);
+    const pa = datedMergeInto(ta, pathogenEntries(), PATHOGEN, true);
+    return { lab, pa, text: ta.value };
+  }
+  window.__pnw = { M, destroy, dryRun, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
 })();
 
 // ---- src/workspace/handoff.js ----
@@ -7437,7 +7703,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const pathoE = pathoAll.filter((e) => (!admNum || inAdm(e.day)) && (!isNeg(e.res) || ord(e.day) >= todayOrd - 7));
     // 陽性的那一行開頭加「★」（使用者 2026-12-09 要粗體上色；Sheet 端的 Apps Script 依 ★ 把整行改成紅色粗體）
     // 病原各行也換縮寫（K. pneumoniae → Kp、P. aeruginosa → PsA）；上面的 Abx 表不動，免得對不齊
-    const patho = pathoE.map((e) => `${C.pathoPositive(e.label, e.res) ? '★' : ''}<${e.md}> ${e.label}: ${C.abbreviate(dedupe(e.res))}`);
+    // 同一天只寫一次日期、同類檢驗併一行、照 B/C、U/C、Sp/C、其他排（使用者 2026-12-14）。★ 看併進來的每一項
+    const pg = window.PNLedger.pathoGroups(pathoE.map((e) => ({ ...e, res: C.abbreviate(dedupe(e.res)) })));
+    const patho = window.PNLedger.pathoLines(pg, { mark: (e) => (e.parts || [e]).some((p) => C.pathoPositive(p.label, p.res)) });
     const abxSec = sec('Abx', abxText || (d.abx.err ? '' : '-'));
     const colF = join(abxSec, sec('Pathogen', patho.join('\n')));
 

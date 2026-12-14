@@ -22,8 +22,9 @@ test('科室決定 Lab／Pathogen：細菌室整個檢體是病原，生化是 L
     rep('BC', 'BLOOD', '12/07', '06:52', [['T-CHO', '194']]),
     rep('SF', 'BLOOD', '12/07', '06:52', [['Syphilis Ab (Immunoassay)', 'Positive'], ['HIV Ag/Ab', 'Nonreactive']]),
   ]);
-  assert.deepEqual(line(r, 'GS (sputum)'), ['12/08 GNB 2+']);
-  assert.equal(line(r, 'Sp/C').length, 1);
+  // 培養有結果：GS 併掉，只寫培養（使用者 2026-12-14）
+  assert.deepEqual(line(r, 'GS (sputum)'), []);
+  assert.deepEqual(line(r, 'Sp/C'), ['12/08 Klebsiella pneumoniae 1+']);
   assert.deepEqual(line(r, 'Syphilis Ab'), ['12/07 Positive']);
   assert.ok(r.patho.some((e) => /HIV/.test(e.label) && e.res === '-'));
   assert.deepEqual(r.rows.find((x) => x.dept === 'BC').where, ['Lab']);
@@ -71,7 +72,10 @@ test('痰 AFS 一次開三套是連續三天：第二、三套那天還沒過不
   const s = rep('B4', 'SPUTUM (EXPECTORATED)', '12/07', '10:39', [['AF Stain(AF) #1', 'Acid fast bacilli - negative']]);
   const r = build([s], [{ ...pend('B4', 'SPUTUM (EXPECTORATED)', '12/07', '13:27', ['AFS+Culture', 'Identification'], '報告未完成'), no: s.no }], [order(a, '12/07'), order(a, '12/07'), order(a, '12/07')]);
   assert.deepEqual(r.uncollected, []);
-  assert.deepEqual(line(r, 'TB/C (sputum)'), ['12/07 pending']);
+  // TB 培養還沒出：AFS 的結果寫在 TB/C 那一行（使用者 2026-12-14）
+  assert.deepEqual(line(r, 'TB/C (sputum)'), ['12/07 AFS Neg.']);
+  assert.deepEqual(line(r, 'AFS (sputum)'), []);
+  assert.equal(r.patho.find((e) => e.label === 'TB/C (sputum)').open, true);
 });
 
 test('痰 AFS 三套：第一天有、之後兩天沒留，各寫在該留的那天', () => {
@@ -138,7 +142,7 @@ test('同一天兩套痰的 GS 結果不同：分兩行；兩套 B/C 同結果�
     rep('B2', 'BLOOD Peripheral', '12/05', '09:00', [['ID+DS Blood. #1', 'No growth after 5 days']]),
   ]);
   assert.deepEqual(line(r, 'GS (sputum)'), ['12/07 GNB 3+', '12/07 GPC 1+']);
-  assert.deepEqual(line(r, 'B/C (peri ×2)'), ['12/05 -']);
+  assert.deepEqual(line(r, 'B/C (peri x2)'), ['12/05 -']);
 });
 
 test('C. difficile 兩項縮寫成 toxin／GDH', () => {
@@ -210,4 +214,58 @@ test('AFS 陰性寫 Neg.，陽性寫 AFB（使用者 2026-12-09）', () => {
   ]);
   const res = r.patho.filter((e) => /^AFS/.test(e.label)).map((e) => `${e.md} ${e.res}`);
   assert.deepEqual(res, ['11/07 Neg.', '11/08 AFB - positive (1+)']);
+});
+
+test('痰培養還沒出、GS 有結果：Sp/C 那一行寫 GS 的結果（使用者 2026-12-14）', () => {
+  const g = rep('B3', 'SPUTUM (EXPECTORATED)', '12/07', '10:00', [["Gram's(GS)#1", 'Gram (-) rods 1+'], ["Gram's(GS)#2", 'PMN (>25/LPF)']]);
+  const r = build([g], [{ ...pend('B3', 'SPUTUM (EXPECTORATED)', '12/07', '11:00', ['ID+DS Sputum Culture'], '報告未完成'), no: g.no }]);
+  assert.deepEqual(line(r, 'GS (sputum)'), []);
+  assert.deepEqual(line(r, 'Sp/C'), ['12/07 GNB 1+; PMN (>25/LPF)']);
+});
+
+test('培養醫囑抵檢體取最早的：12/04 的醫囑不能抵掉 12/07 的痰（2026-12-14 17-01）', () => {
+  const sp = 'Sputum Culture+Gram Stain (Specimen:SPU是否白血球低下:否)';
+  const a = rep('B3', 'SPUTUM (EXPECTORATED)', '12/04', '10:00', [['ID+DS Sputum Culture #1', 'Normal flora']]);
+  const b = rep('B3', 'SPUTUM (EXPECTORATED)', '12/07', '10:00', [["Gram's(GS)#1", 'Gram (-) rods 1+']]);
+  const r = build([b, a], [], [order(sp, '12/04'), order(sp, '12/07')]);
+  assert.deepEqual(r.uncollected, []);
+});
+
+test('Lab 採了沒送到（not received），同一天另外抽的已經有結果：不寫', () => {
+  const r = build([rep('YM', 'Arterial Blood', '12/06', '22:35', [['pH', '7.40'], ['pCO2', '39']])],
+    [{ no: '261206000001', dept: 'YM', spec: 'BLOOD', t: null, items: [{ name: 'pH', spec: '已採檢', state: '' }, { name: 'pCO2', spec: '已採檢', state: '' }, { name: 'TCO2', spec: '已採檢', state: '' }] }]);
+  assert.deepEqual(r.labPend, []);
+});
+
+test('[Pathogen] 寫法：同一天日期寫一次、B/C、U/C、Sp/C 在前、同類檢驗併一行（使用者 2026-12-14）', () => {
+  const E = (label, res) => ({ day: 1209, md: '12/09', label, res });
+  const g = L.pathoGroups([
+    E('U/C (void)', 'P. aeruginosa >100,000'), E('Sp/C', 'P. aeruginosa 3+; K. pneumoniae 1+'), E('Influenza A+B', 'Positive for Influenza virus type A'),
+    E('SARS-CoV-2', '-'), E('B/C (peri x2)', '-'), E('Chlamydia pneumoniae IgM', '-'), E('Mycoplasma IgM', '-'), E('Pneumococcal urine Ag', '-'), E('Legionella urine Ag', '-'),
+    { day: 1210, md: '12/10', label: 'CRPA screening', res: '-' }, { day: 1210, md: '12/10', label: 'CRAB screening', res: '-' }, { day: 1210, md: '12/10', label: 'MRSA screening', res: '-' },
+    { day: 1210, md: '12/10', label: 'CMV viral load', res: '-' }, { day: 1210, md: '12/10', label: 'EBV viral load', res: '120' },
+  ]);
+  assert.deepEqual(L.pathoLines(g), [
+    '<12/09> B/C (peri x2): -',
+    '        U/C (void): P. aeruginosa >100,000',
+    '        Sp/C: P. aeruginosa 3+; K. pneumoniae 1+',
+    '        Influenza A+B: Positive for Influenza virus type A, SARS-CoV-2: -',
+    '        Chlamydia IgM, Mycoplasma IgM, Pneumococcal Ag, Legionella Ag: -',
+    '<12/10> CRPA, CRAB, MRSA screening: -',
+    '        CMV: -, EBV: 120',
+  ]);
+  // 交班單的 ★：續行也是 ★ 在最前面，Sheet 拿掉 ★ 之後仍然對齊
+  assert.deepEqual(L.pathoLines(g.slice(0, 2), { mark: (e) => /aeruginosa/.test(e.res) }), ['<12/09> B/C (peri x2): -', '★        U/C (void): P. aeruginosa >100,000']);
+  assert.ok(L.pathoRank('B/C (peri x2)') < L.pathoRank('Sp/C') && L.pathoRank('Sp/C') < L.pathoRank('Fungus/C (blood)') && L.pathoRank('Fungus/C (blood)') < L.pathoRank('CRPA, CRAB screening'));
+});
+
+test('atypical 留 IgM／IgG／Ag（使用者 2026-12-14）；組內照固定順序（2026-12-14 6-1）', () => {
+  const E = (label, res) => ({ day: 1203, md: '12/03', label, res });
+  const g = L.pathoGroups([E('RSV (NP swab)', '-'), E('Influenza A+B', '-'), E('SARS-CoV-2', '-'), E('EBV viral load', '809'), E('CMV viral load', '552'),
+    E('Chlamydia pneumoniae IgM', '-'), E('Mycoplasma IgM', '-'), E('Mycoplasma IgG', '-')]);
+  assert.deepEqual(L.pathoLines(g), [
+    '<12/03> Influenza A+B, SARS-CoV-2, RSV (NP swab): -',
+    '        Chlamydia IgM, Mycoplasma IgM, Mycoplasma IgG: -',
+    '        CMV: 552, EBV: 809',
+  ]);
 });

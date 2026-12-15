@@ -359,14 +359,20 @@ const PNW_HANDOFF_CORE = (() => {
   // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
   const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
   const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
-  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+  // 檢驗帳本在培養只長正常菌叢時，把 GS 接在後面、品質不良的痰最後寫「, 品質差」（2026-12-15）：
+  // 「Sp/C: Mixed flora; GPB 3+; Epi. (>25/LPF); PMNs (>25/LPF), 品質差」。判斷陰陽性時 GS 與「品質差」不算
+  const POOR_TAIL = /,\s*品質差\s*$/;
+  const STAIN_PART = /\bPMNs?\b|\bEpi\.|Squamous|\bG[PN][BC]\b|\bG[PN] coccobacilli|^[LHO]PF\)$/;
+  const floraFirst = (ps) => (ps.some((p) => FLORA.test(p)) ? ps.filter((p) => !STAIN_PART.test(p)) : ps);
+  const resParts = (res) => floraFirst(String(res || '').replace(POOR_TAIL, '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean));
   /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
   const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
   // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
   const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
-    const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
+    const s = String(res || '').replace(POOR_TAIL, '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+    if (/\/C\b/.test(String(label || '')) && parts.some((p) => FLORA.test(p)) && floraFirst(parts).every((p) => NEG_RES.test(p) || FLORA.test(p))) return false;
     if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     // 培養還沒出、那一行寫的是染色結果（Sp/C: PMNs…、TB/C: AFS Neg.，檢驗帳本 2026-12-14）也照染色判斷

@@ -520,13 +520,22 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const nowNum = numOf(+new Date());
     const ordDay = (d) => (d > nowNum + 1 ? d - 1300 : d);              // 比今天晚的月日是去年
     let added = 0, updated = 0;
+    // 已經對上某一筆的行：同一天兩套 Sp/C 標題一樣，第二筆要對第二行（使用者 2026-12-15），
+    // 不然第二筆會把第一行換掉。插入新行時，後面的行號跟著加一
+    let taken = [];
+    const ins = (at, s) => { lines.splice(at, 0, s); taken = taken.map((i) => (i >= at ? i + 1 : i)); taken.push(at); };
     for (const en of entries) {
       const body = en.body || `${en.title}: ${en.text}`;
       const line = `<${en.md}> ${body}`;
       const rs = recs();
-      const hit = rs.find((r) => sameBody(r.body, r.day, en));
+      const hits = rs.filter((r) => !taken.includes(r.i) && sameBody(r.body, r.day, en));
+      // 同一天同標題有好幾行：內容一樣的那行優先，再來是還沒出的（pending），最後照順序
+      const hit = hits.find((r) => r.body.trim() === body) || hits.find((r) => /(?:pending|not collected)\)?\s*$/i.test(r.body.trim())) || hits[0];
+      if (hit) taken.push(hit.i);
       if (!hit) {
-        if (!eligible(en) || stay.some((l) => same(l, en))) continue;
+        // 同一天同標題的另一套已經寫在 note 裡（兩套 Sp/C 只寫了一行）：這一套也補上
+        const twin = spec.grouped && entries.some((o) => o !== en && o.md === en.md && o.title === en.title) && rs.some((r) => r.day === dayKey(en.md) && normTitle(titleOf(r.body)) === normTitle(en.title));
+        if ((!eligible(en) && !twin) || stay.some((l) => same(l, en))) continue;
         const d = dayKey(en.md), pad = ' '.repeat(`<${en.md}> `.length);
         const dayRs = spec.grouped ? rs.filter((r) => r.day === d) : [];
         if (dayRs.length) {
@@ -535,13 +544,13 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
           if (nxt && nxt.head) {
             // 排在這一天的第一行前面：新的這行寫日期，原本的第一行改成縮排的續行（舊寫法每行都有日期的，只是插一行有日期的）
             if (nxt === dayRs[0]) { const m = lines[nxt.i].match(/^(\s*)([\[<]\d{1,2}\/\d{1,2}[\]>]\s*)/); lines[nxt.i] = m[1] + ' '.repeat(m[2].length) + lines[nxt.i].slice(m[0].length); }
-            lines.splice(nxt.i, 0, line);
-          } else if (nxt) lines.splice(nxt.i, 0, pad + body);
-          else { let at = dayRs[dayRs.length - 1].i + 1; while (at < b.to && /^\s+\S/.test(lines[at]) && !DATED.test(lines[at])) at++; lines.splice(at, 0, pad + body); }
+            ins(nxt.i, line);
+          } else if (nxt) ins(nxt.i, pad + body);
+          else { let at = dayRs[dayRs.length - 1].i + 1; while (at < b.to && /^\s+\S/.test(lines[at]) && !DATED.test(lines[at])) at++; ins(at, pad + body); }
         } else {
           // 新的一天：照日期插（舊的寫法一行一個日期，也照日期找位置）
           const later = spec.grouped ? rs.find((r) => r.head && ordDay(r.day) > ordDay(d)) : null;
-          lines.splice(later ? later.i : b.to, 0, line);
+          ins(later ? later.i : b.to, line);
         }
         b.to++; added++;
         continue;
@@ -560,7 +569,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
         // 併成一行的檢驗：舊行只寫這一組的項目，而且還有 pending、或這次多了項目
         || (ownLine && old !== body && (/pending|not collected/i.test(old) || grew))
         // 培養還沒出時寫的是染色結果（Sp/C: GNB 1+…）；培養出來了就換成培養結果
-        || (/\/C\b/.test(en.title) && !en.open && !en.pending && old !== body && STAINY.test(old.split(/:\s/).slice(1).join(': ')));
+        || (/\/C\b/.test(en.title) && !en.open && !en.pending && old !== body && STAINY.test(old.split(/:\s/).slice(1).join(': ')))
+        // 舊行只寫「Sp/C: Mixed flora」，現在多了 GS 與「品質差」（新的一行開頭就是舊行，換了不會少字）
+        || (/\/C\b/.test(en.title) && !en.pending && body.length > old.length && body.startsWith(old) && /^[;,]/.test(body.slice(old.length)));
       if (!swap) continue;
       const pre = (lines[hit.i].match(hit.head ? /^\s*[\[<]\d{1,2}\/\d{1,2}[\]>]\s*/ : /^\s*/) || [''])[0];
       lines[hit.i] = pre + body; updated++;

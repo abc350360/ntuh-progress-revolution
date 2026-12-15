@@ -259,6 +259,12 @@ t('2026-12-09 第二輪：PNA、T1–4RF、正常菌叢不算陽性、影像分�
   assert.strictEqual(C.pathoPositive('Sp/C', 'Normal mixed flora'), false);
   assert.strictEqual(C.pathoPositive('Throat/C', 'Normal throat flora (prelim)'), false);
   assert.strictEqual(C.pathoPositive('Sp/C', 'K. pneumoniae; Normal mixed flora'), true);
+  // 帳本把 GS 接在 Mixed flora 後面、品質不良寫「品質差」（2026-12-15）：仍然不算陽性、算陰性
+  const mf = 'Mixed flora; GPC in cluster, GPC in chains 2+; GPB, GNB 4+; Epi. (>25/LPF); PMNs (10-25/LPF), 品質差';
+  assert.strictEqual(C.pathoPositive('Sp/C', mf), false);
+  assert.strictEqual(C.allNeg(mf), true);
+  assert.strictEqual(C.pathoPositive('Sp/C', 'K. pneumoniae 3+, 品質差'), true);
+  assert.strictEqual(C.pathoPositive('Sp/C', 'GNB 1+; PMNs (>25/LPF), 品質差'), true);
   const k = (s) => C.imgName(s).kind;
   assert.deepStrictEqual(['Chest PA', 'KUB', 'L-spine AP', 'CT of abdomen', 'Brain MRI', 'Echocardiography', 'Sonography of abdomen', 'PET/CT'].map(k), ['CXR', 'KUB', 'X-ray', 'CT', 'MRI', 'Echo', 'Sono', 'Image']);
 });

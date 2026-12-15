@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.23
+// @version      0.9.24
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -540,6 +540,12 @@ const PNLedger = (() => {
   const SKIP_ITEM = /^DS\b|^DS MIC|Fluconazole|echinocandin|Fluorocytosine|Amphotericin|Voriconazole|Itraconazole|Posaconazole|Isavuconazole|Caspofungin|Micafungin|Anidulafungin|Specimen Adequacy/i;
   const GENES = /^(?:IMP|NDM|VIM|KPC|OXA-?48(?:-like)?|CTX-M)$/i;
   const NEG = /^(?:-|neg(?:ative)?|not detected|undetect(?:ed|able)|non-?reactive|no growth.*|no\s.*)$/i;
+  // 正常菌叢（Mixed flora、Normal throat flora…）
+  const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
+  const floraOnly = (r) => { const ps = String(r).replace(/\s*\(prelim\)$/i, '').split(/;\s*/).filter(Boolean); return ps.length > 0 && ps.every((p) => FLORA.test(p)); };
+  const OPEN_ONE = /^(?:pending|rejected|not collected|not received)$/i;
+  const POOR = /品質不良/;
+  const POOR_TAG = ', 品質差';
   const TEST_LABEL = [
     [/SARS-CoV-2.*(?:PCR|RNA)/i, 'SARS-CoV-2 PCR'], [/SARS-CoV-2/i, 'SARS-CoV-2'],
     [/Influenza A\s*\+\s*B/i, 'Influenza A+B'], [/Influenza A.*(?:PCR|RNA)/i, 'Influenza A PCR'], [/Influenza B.*(?:PCR|RNA)/i, 'Influenza B PCR'],
@@ -634,7 +640,9 @@ const PNLedger = (() => {
     }
     if (b.type === 'stain') {
       const rs = [...new Set(vals.map((it) => tidyStain(it.val)))];
-      rs.sort((a, c) => (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(a) ? 1 : 0) - (/PMN|Epi(?:thelial|\.)|Mononuclear|Squam/i.test(c) ? 1 : 0));
+      // 菌在前，再來 Epi.，最後 PMNs（使用者 2026-12-14 的寫法：GNB 1+; GPB 4+; Epi. (>25/LPF); PMNs (>25/LPF)）
+      const cell = (x) => (/Epi(?:thelial|\.)|Squam/i.test(x) ? 1 : /PMN|Mononuclear/i.test(x) ? 2 : 0);
+      rs.sort((a, c) => cell(a) - cell(c));
       return rs.join('; ');
     }
     if (b.type === 'panel' || b.type === 'genes') {
@@ -746,13 +754,23 @@ const PNLedger = (() => {
         const bs = pathoBuckets(s, pend);
         if (fin(s.t)) pathoSpecs.push({ ms: s.t, spec: s.spec, cap: capOf([...s.items, ...(pend ? pend.items : [])], s.spec, dept, D), no: s.no });
         let wrote = 0;
+        const outs = [];
         for (const b of bs) {
           const txt = bucketText(b, D);
           let res = txt;
           if (!txt || (txt === '-' && b.pend.length)) res = b.pend.length ? 'pending' : b.nr.length ? 'not received' : b.rej.length ? 'rejected' : '';
           else if (b.pend.length) res = txt + (b.type === 'cul' ? ' (prelim)' : ' (pending)');
-          if (!res) continue;
-          patho.push({ day: numOf(s.t), md: mdOf(s.t), ms: s.t, label: b.label, type: b.type, res, no: s.no, sh: specShort(s.spec) });
+          if (res) outs.push({ b, res });
+        }
+        // 培養只長正常菌叢（Mixed flora）：同一個檢體的 GS 接在後面，GS 那一行不另寫（使用者 2026-12-15：
+        // 11-02 12/03 兩套痰都是 Mixed flora，GS 其實有 GPC in cluster 這類可以參考）
+        const gs = outs.find((x) => x.b.key === 'stain:GS' && !OPEN_ONE.test(x.res) && x.res !== '-');
+        const flora = outs.find((x) => x.b.type === 'cul' && x.b.key === 'cul' && floraOnly(x.res));
+        if (gs && flora) { flora.res = `${flora.res}; ${gs.res}`; outs.splice(outs.indexOf(gs), 1); }
+        // 說明欄寫「痰檢體品質不良建議重新送檢」：這個檢體的培養與 GS 那一行最後寫「品質差」
+        const poor = s.items.some((it) => POOR.test(String(it.remark || '')));
+        for (const { b, res } of outs) {
+          patho.push({ day: numOf(s.t), md: mdOf(s.t), ms: s.t, label: b.label, type: b.type, res, no: s.no, sh: specShort(s.spec), ...(poor && (b.key === 'cul' || b.key === 'stain:GS') ? { poor: true } : {}) });
           row.where.push(`Pathogen ${b.label}`); wrote++;
         }
         if (!wrote && isPathoSpec(dept) && s.items.some((it) => clean(it.val) && !SKIP_ITEM.test(baseName(it.name)))) audit.push({ no: s.no, dept, msg: '病原科室的檢體沒有寫出任何一行' });
@@ -891,17 +909,18 @@ const PNLedger = (() => {
     const merged = new Map();
     const solid = (r) => r !== '-' && !OPEN.test(r);
     for (const e of patho) {
-      // 染色與單項檢驗：同一天兩個檢體、結果不一樣，分開寫（兩套痰的 GS 混在一起看不出哪套是哪套）
+      // 同一天兩個檢體、結果不一樣，分開寫：兩套痰的 GS 混在一起看不出哪套是哪套；
+      // 培養也一樣，11-02 12/03 兩套痰各自的 GS 不同，要寫成兩行（使用者 2026-12-15）
       let k = e.day + '|' + e.label;
-      for (let i = 1; (e.type === 'stain' || e.type === 'test') && solid(e.res) && merged.has(k) && merged.get(k).parts.some((r) => solid(r) && r !== e.res); i++) k = `${e.day}|${e.label}|${i}`;
+      for (let i = 1; (e.type === 'stain' || e.type === 'test' || e.type === 'cul') && solid(e.res) && merged.has(k) && merged.get(k).parts.some((r) => solid(r) && r !== e.res); i++) k = `${e.day}|${e.label}|${i}`;
       if (!merged.has(k)) merged.set(k, { ...e, parts: [], nos: [] });
-      const m = merged.get(k); m.parts.push(e.res); m.nos.push(e.no); m.ms = Math.min(m.ms, e.ms);
+      const m = merged.get(k); m.parts.push(e.res); m.nos.push(e.no); m.ms = Math.min(m.ms, e.ms); if (e.poor) m.poor = true;
     }
     patho.length = 0;
     for (const m of merged.values()) {
       const pos = [...new Set(m.parts.filter((r) => r !== '-' && !OPEN.test(r)))];
       const res = pos.length ? pos.join('; ') : m.parts.find((r) => /^pending$/i.test(r)) || m.parts.find((r) => OPEN.test(r)) || '-';
-      patho.push({ day: m.day, md: m.md, ms: m.ms, label: m.label, type: m.type, sh: m.sh, res, no: m.nos.join(',') });
+      patho.push({ day: m.day, md: m.md, ms: m.ms, label: m.label, type: m.type, sh: m.sh, res, no: m.nos.join(','), ...(m.poor ? { poor: true } : {}) });
     }
     // 染色併進同一天、同一種檢體的培養（使用者 2026-12-14）：痰 GS 併進 Sp/C，AFS 併進 TB/C。
     // 培養有結果（含初報）就只寫培養；培養還沒出、染色有結果，培養那一行寫染色的結果（Sp/C: GNB 1+; GPB 4+…，
@@ -912,11 +931,15 @@ const PNLedger = (() => {
       const k = e.type === 'stain' && (/^GS\b/.test(e.label) ? 'bact' : /^AFS\b/.test(e.label) ? 'tb' : '');
       if (!k) continue;
       const famOf = (l) => (/^TB\/C/.test(l) ? 'tb' : /^Fungus\/C/.test(l) ? 'fungus' : 'bact');
-      const c = patho.find((x) => x !== e && x.type === 'cul' && x.day === e.day && x.sh === e.sh && famOf(x.label) === k);
+      // 同一天有兩套時，先找同一個檢體單號的那一套
+      const cands = patho.filter((x) => x !== e && x.type === 'cul' && x.day === e.day && x.sh === e.sh && famOf(x.label) === k);
+      const eNos = String(e.no).split(',');
+      const c = cands.find((x) => String(x.no).split(',').some((n) => eNos.includes(n))) || cands[0];
       if (!c || /^rejected$/i.test(c.res)) continue;
       if (/^(?:pending|not received)$/i.test(c.res) && solid(e.res)) { c.res = (k === 'tb' ? 'AFS ' : '') + e.res; c.open = true; }
       else if (OPEN.test(c.res) && !/^(?:pending|not received)$/i.test(c.res)) continue;
       c.no = [...new Set(`${c.no},${e.no}`.split(','))].join(',');
+      if (e.poor) c.poor = true;
       patho.splice(i, 1);
     }
     // 病原只留這次住院的（使用者 2026-12-08：病原 pending 住院期間都留）。前一次住院還沒出的 TB 培養不算；
@@ -939,6 +962,7 @@ const PNLedger = (() => {
         for (const no of String(e.no).split(',')) { const r = rows.find((x) => x.no === no); if (r) r.where.push(redo ? `Pathogen ${e.label} rejected（已重送）` : `Pathogen ${e.label} rejected（超過 ${LAB_KEEP_DAYS} 天不列）`); }
       }
     }
+    for (const e of patho) if (e.poor && !OPEN.test(e.res) && !e.res.endsWith(POOR_TAG)) e.res += POOR_TAG;
     patho.sort((a, b) => a.ms - b.ms);
     if (!pending) audit.push({ no: '-', dept: '', msg: '未發送檢驗進度沒有載入：病原 pending、rejected 與 not collected 都沒有判斷' });
     else if (!orders) audit.push({ no: '-', dept: '', msg: '醫囑沒有載入：not collected 沒有判斷' });
@@ -4599,14 +4623,20 @@ const PNW_HANDOFF_CORE = (() => {
   // 陰性的寫法；「Acid fast bacilli - negative」「MRSA not detected」這種結尾是陰性的也算（使用者 2026-12-09：AFS 陰性被標成陽性）
   const NEG_RES = /^(?:-|\(-\)|neg(?:ative)?\.?|not detected|not found|undetectable|non-?reactive|no growth.*|no\s.*|N\/?A|<\s*\d[\d.]*|.*[\s:-]neg(?:ative)?\.?|.*\s\(-\)|.*\bnot (?:detected|found))$/i;
   const NOT_YET = /^(?:pending|not received|not collected|rejected)$/i;
-  const resParts = (res) => String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+  // 檢驗帳本在培養只長正常菌叢時，把 GS 接在後面、品質不良的痰最後寫「, 品質差」（2026-12-15）：
+  // 「Sp/C: Mixed flora; GPB 3+; Epi. (>25/LPF); PMNs (>25/LPF), 品質差」。判斷陰陽性時 GS 與「品質差」不算
+  const POOR_TAIL = /,\s*品質差\s*$/;
+  const STAIN_PART = /\bPMNs?\b|\bEpi\.|Squamous|\bG[PN][BC]\b|\bG[PN] coccobacilli|^[LHO]PF\)$/;
+  const floraFirst = (ps) => (ps.some((p) => FLORA.test(p)) ? ps.filter((p) => !STAIN_PART.test(p)) : ps);
+  const resParts = (res) => floraFirst(String(res || '').replace(POOR_TAIL, '').replace(/\((?:prelim|pending)\)/gi, ' ').trim().split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean));
   /** 結果全是陰性（或只有正常菌叢）：交班單的陰性只留近 7 天 */
   const allNeg = (res) => { const ps = resParts(res); return ps.length > 0 && ps.every((p) => NEG_RES.test(p) || FLORA.test(p)); };
   // 正常菌叢（Normal mixed flora、Normal throat flora…）也不算陽性（使用者 2026-12-09）
   const FLORA = /\b(?:normal|mixed|commensal|oral|throat|skin|fecal|intestinal|upper\s+respiratory(?:\s+tract)?)\b[\w\s-]*\bflora\b/i;
   function pathoPositive(label, res) {
-    const s = String(res || '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
+    const s = String(res || '').replace(POOR_TAIL, '').replace(/\((?:prelim|pending)\)/gi, ' ').trim();
     const parts = s.split(/\s*[;/]\s*/).map((x) => x.trim()).filter(Boolean);
+    if (/\/C\b/.test(String(label || '')) && parts.some((p) => FLORA.test(p)) && floraFirst(parts).every((p) => NEG_RES.test(p) || FLORA.test(p))) return false;
     if (!parts.some((p) => !NEG_RES.test(p) && !NOT_YET.test(p) && !FLORA.test(p))) return false;
     // 染色（GS、AFS）只有看到菌、酵母菌、菌絲才算陽性；只有 PMN、上皮細胞不算
     // 培養還沒出、那一行寫的是染色結果（Sp/C: PMNs…、TB/C: AFS Neg.，檢驗帳本 2026-12-14）也照染色判斷
@@ -6877,13 +6907,22 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const nowNum = numOf(+new Date());
     const ordDay = (d) => (d > nowNum + 1 ? d - 1300 : d);              // 比今天晚的月日是去年
     let added = 0, updated = 0;
+    // 已經對上某一筆的行：同一天兩套 Sp/C 標題一樣，第二筆要對第二行（使用者 2026-12-15），
+    // 不然第二筆會把第一行換掉。插入新行時，後面的行號跟著加一
+    let taken = [];
+    const ins = (at, s) => { lines.splice(at, 0, s); taken = taken.map((i) => (i >= at ? i + 1 : i)); taken.push(at); };
     for (const en of entries) {
       const body = en.body || `${en.title}: ${en.text}`;
       const line = `<${en.md}> ${body}`;
       const rs = recs();
-      const hit = rs.find((r) => sameBody(r.body, r.day, en));
+      const hits = rs.filter((r) => !taken.includes(r.i) && sameBody(r.body, r.day, en));
+      // 同一天同標題有好幾行：內容一樣的那行優先，再來是還沒出的（pending），最後照順序
+      const hit = hits.find((r) => r.body.trim() === body) || hits.find((r) => /(?:pending|not collected)\)?\s*$/i.test(r.body.trim())) || hits[0];
+      if (hit) taken.push(hit.i);
       if (!hit) {
-        if (!eligible(en) || stay.some((l) => same(l, en))) continue;
+        // 同一天同標題的另一套已經寫在 note 裡（兩套 Sp/C 只寫了一行）：這一套也補上
+        const twin = spec.grouped && entries.some((o) => o !== en && o.md === en.md && o.title === en.title) && rs.some((r) => r.day === dayKey(en.md) && normTitle(titleOf(r.body)) === normTitle(en.title));
+        if ((!eligible(en) && !twin) || stay.some((l) => same(l, en))) continue;
         const d = dayKey(en.md), pad = ' '.repeat(`<${en.md}> `.length);
         const dayRs = spec.grouped ? rs.filter((r) => r.day === d) : [];
         if (dayRs.length) {
@@ -6892,13 +6931,13 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
           if (nxt && nxt.head) {
             // 排在這一天的第一行前面：新的這行寫日期，原本的第一行改成縮排的續行（舊寫法每行都有日期的，只是插一行有日期的）
             if (nxt === dayRs[0]) { const m = lines[nxt.i].match(/^(\s*)([\[<]\d{1,2}\/\d{1,2}[\]>]\s*)/); lines[nxt.i] = m[1] + ' '.repeat(m[2].length) + lines[nxt.i].slice(m[0].length); }
-            lines.splice(nxt.i, 0, line);
-          } else if (nxt) lines.splice(nxt.i, 0, pad + body);
-          else { let at = dayRs[dayRs.length - 1].i + 1; while (at < b.to && /^\s+\S/.test(lines[at]) && !DATED.test(lines[at])) at++; lines.splice(at, 0, pad + body); }
+            ins(nxt.i, line);
+          } else if (nxt) ins(nxt.i, pad + body);
+          else { let at = dayRs[dayRs.length - 1].i + 1; while (at < b.to && /^\s+\S/.test(lines[at]) && !DATED.test(lines[at])) at++; ins(at, pad + body); }
         } else {
           // 新的一天：照日期插（舊的寫法一行一個日期，也照日期找位置）
           const later = spec.grouped ? rs.find((r) => r.head && ordDay(r.day) > ordDay(d)) : null;
-          lines.splice(later ? later.i : b.to, 0, line);
+          ins(later ? later.i : b.to, line);
         }
         b.to++; added++;
         continue;
@@ -6917,7 +6956,9 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
         // 併成一行的檢驗：舊行只寫這一組的項目，而且還有 pending、或這次多了項目
         || (ownLine && old !== body && (/pending|not collected/i.test(old) || grew))
         // 培養還沒出時寫的是染色結果（Sp/C: GNB 1+…）；培養出來了就換成培養結果
-        || (/\/C\b/.test(en.title) && !en.open && !en.pending && old !== body && STAINY.test(old.split(/:\s/).slice(1).join(': ')));
+        || (/\/C\b/.test(en.title) && !en.open && !en.pending && old !== body && STAINY.test(old.split(/:\s/).slice(1).join(': ')))
+        // 舊行只寫「Sp/C: Mixed flora」，現在多了 GS 與「品質差」（新的一行開頭就是舊行，換了不會少字）
+        || (/\/C\b/.test(en.title) && !en.pending && body.length > old.length && body.startsWith(old) && /^[;,]/.test(body.slice(old.length)));
       if (!swap) continue;
       const pre = (lines[hit.i].match(hit.head ? /^\s*[\[<]\d{1,2}\/\d{1,2}[\]>]\s*/ : /^\s*/) || [''])[0];
       lines[hit.i] = pre + body; updated++;

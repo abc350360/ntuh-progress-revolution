@@ -145,6 +145,30 @@ test('同一天兩套痰的 GS 結果不同：分兩行；兩套 B/C 同結果�
   assert.deepEqual(line(r, 'B/C (peri x2)'), ['12/05 -']);
 });
 
+test('同一天兩套痰都是 Mixed flora：各寫一行、GS 接在後面、品質不良寫「品質差」（使用者 2026-12-15）', () => {
+  const poor = '痰檢體品質不良建議重新送檢';
+  const a = rep('B3', 'SPUTUM (EXPECTORATED)', '12/03', '03:38', [["Gram's(GS)#3", 'Gram (+) rods 3+'], ["Gram's(GS)#1", 'PMNs ( >25 /LPF )'], ["Gram's(GS)#4", 'Gram (+) cocci 1+'], ["Gram's(GS)#2", 'Epithelial cells ( >25 /LPF )'], ['ID+DS Sputum Culture #1', 'Mixed flora']]);
+  const b = rep('B3', 'SPUTUM (EXPECTORATED)', '12/03', '03:49', [["Gram's(GS)#4", 'Gram (+) cocci in cluster, Gram (+) cocci in chains 2+'], ["Gram's(GS)#2", 'Epithelial cells ( >25 /LPF )'], ["Gram's(GS)#1", 'PMNs ( 10-25 /LPF )'], ["Gram's(GS)#3", 'Gram (+) rods, Gram (-) rods 4+'], ['ID+DS Sputum Culture #1', 'Mixed flora']]);
+  a.items[1].remark = poor; b.items[2].remark = poor;
+  // 培養長菌：GS 照舊不寫，但仍然寫品質差；沒有品質不良的 Mixed flora 也接 GS
+  const c = rep('B3', 'SPUTUM (SUCTION)', '12/05', '09:00', [["Gram's(GS)#1", 'Gram (-) rods 2+'], ['ID+DS Sputum Culture #1', 'Klebsiella pneumoniae 3+']]);
+  c.items[0].remark = poor;
+  const d = rep('B3', 'SPUTUM (SUCTION)', '12/06', '09:00', [["Gram's(GS)#1", 'Gram (+) cocci 1+'], ['ID+DS Sputum Culture #1', 'Normal mixed flora']]);
+  const r = build([a, b, c, d]);
+  assert.deepEqual(line(r, 'GS (sputum)'), []);
+  assert.deepEqual(line(r, 'Sp/C'), [
+    '12/03 Mixed flora; GPB 3+; GPC 1+; Epi. (>25/LPF); PMNs (>25/LPF), 品質差',
+    '12/03 Mixed flora; GPC in cluster, GPC in chains 2+; GPB, GNB 4+; Epi. (>25/LPF); PMNs (10-25/LPF), 品質差',
+    '12/05 Klebsiella pneumoniae 3+, 品質差',
+    '12/06 Normal mixed flora; GPC 1+',
+  ]);
+  // 培養還沒出、GS 有結果：Sp/C 寫 GS，最後也寫品質差
+  const e = rep('B3', 'SPUTUM (EXPECTORATED)', '12/07', '10:00', [["Gram's(GS)#1", 'Gram (-) rods 1+']]);
+  e.items[0].remark = poor;
+  const r2 = build([e], [{ ...pend('B3', 'SPUTUM (EXPECTORATED)', '12/07', '10:00', ['ID+DS Sputum Culture']), no: e.no }]);
+  assert.deepEqual(line(r2, 'Sp/C'), ['12/07 GNB 1+, 品質差']);
+});
+
 test('C. difficile 兩項縮寫成 toxin／GDH', () => {
   const r = build([rep('B1', 'STOOL', '12/05', '09:00', [['C. difficile toxin rapid test (ToxinA/B)', 'Negative'], ['C. difficile rapid test(GDH)', 'Positive']])]);
   assert.deepEqual(line(r, 'C. difficile'), ['12/05 toxin -; GDH +']);

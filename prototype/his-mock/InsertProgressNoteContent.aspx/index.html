@@ -156,6 +156,28 @@ After admission, we kept Unasyn and add doxycycline.`;
 }
 if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_PnlBlankNote').style.display = 'none';
 </script>
+<script>
+// &fixture=名稱：改用真實病人的去識別化資料（檔案放在專案外，另起一個 8771 的伺服器，見 README「院外用真實資料的形狀」）
+(function () {
+  const m = location.search.match(/[?&]fixture=([^&]+)/); if (!m) return;
+  const name = decodeURIComponent(m[1]);
+  document.write('<script src="' + (/^https?:/.test(name) ? name : 'http://127.0.0.1:8771/' + name + '.js') + '"><\/script>');
+})();
+</script>
+<script>
+(function () {
+  const m = location.search.match(/[?&]fixture=([^&]+)/); if (!m) return;
+  const name = decodeURIComponent(m[1]).replace(/^.*\//, '').replace(/\.js$/, '');
+  const fx = window.__pnFixtures && window.__pnFixtures[name];
+  if (!fx) { document.title = 'fixture「' + name + '」載入失敗：8771 的伺服器有開嗎？'; return; }
+  window.__pnFixture = fx;
+  // 時鐘撥回抓資料的那一刻，「今天」「24h 前」「上一篇之後」才對得上
+  const RealDate = Date, off = fx.now - RealDate.now();
+  class FixtureDate extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + off); } }
+  window.Date = FixtureDate;
+  if (fx.P && fx.P.adm) document.title = document.title.replace(/入: [\d/]+/, '入: ' + fx.P.adm);
+})();
+</script>
 <script>Date.now = function () { return new Date(); };  // 真的 HIS 有舊版 date.js，Date.now() 回傳的是 Date 物件；模擬頁照做才抓得到這類錯</script>
 <script src="/dist/pn-workspace.console.js"></script>
 <script>
@@ -163,6 +185,7 @@ if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_Pnl
 (function fill() {
   const w = window.__pnw;
   if (!w || w.M.loading.size) { setTimeout(fill, 150); return; }
+  if (window.__pnFixture) { Object.assign(w.M, window.__pnFixture, { loading: new Set(), err: {} }); w.render(); return; }
   const M = w.M, H = 3600e3, DAY = 24 * H, now = (+new Date());
   const d0 = new Date(now).setHours(0, 0, 0, 0);
   const md = (k) => { const d = new Date(d0 + k * DAY); return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'); };

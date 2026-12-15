@@ -1127,7 +1127,7 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
     const HEMOGRAM_MAIN = ['WBC', 'Hb', 'Plt', 'CRP', 'PCT'];
     // 差別計數（Seg 已附在 WBC 後面，這裡放其餘的）獨立成一段
     const HEMOGRAM_EXT = ['Band', 'Eos.', 'Baso.', 'Lym.', 'Mono.'];
-    const LIVER = ['ALT', 'AST', 'ALP', 'T-Bil', 'D-Bil', 'GGT', 'Alb', 'TP', 'NH3'];
+    const LIVER = ['AST', 'ALT', 'ALP', 'GGT', 'T-Bil', 'D-Bil', 'Alb', 'TP', 'NH3']; // 使用者 2026-12-15 的順序（ntuh-progress-revolution 的複本）
     const RENAL = ['BUN', 'CRE', 'eGFR', 'UA'];
     const ELECTROLYTES = ['Na', 'K', 'Cl', 'Ca', 'P', 'Mg'];
     const CARDIAC = ['CK', 'CK-MB', 'TnT', 'NT-proBNP', 'BNP'];
@@ -5151,7 +5151,7 @@ const PNW_HANDOFF_CORE = (() => {
         continue;
       }
       if (open.has(key)) continue;   // ReNew、修改但設定沒變
-      const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
+      const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, ipap, epap, ip, peep, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
       list.push(r); open.set(key, r);
     }
     return list;
@@ -5171,16 +5171,41 @@ const PNW_HANDOFF_CORE = (() => {
     else {
       const t = devOf(raw);
       if (t) { dev = t[1]; rank = t[2]; from = '紀錄'; }
-      else if (v && v.t != null && (fio2 || flow)) { const o = o2OrderMain(orders, v.t); if (o && !o.prn) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
+      // 流量 ≥ 20 L 時低流量裝置（N/C、面罩，等級 < HFNC）的醫囑不拿來補：鼻導管給不到 30 L，照下面依流量推測 HFNC（2026-12-15）
+      else if (v && v.t != null && (fio2 || flow)) { const o = o2OrderMain(orders, v.t); if (o && !o.prn && !(flow >= 20 && o.rank < 4)) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
     }
     if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; from = '流量'; }
     if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
     if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
     const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
-    return { on: true, rank, est, from, dev, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
+    return { on: true, rank, est, from, dev, fio2, flow, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
   };
+  /**
+   * 病程 note 的 [O2]／[Resp] 一行：「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15 照自己 note 的寫法）。
+   * v＝有 SpO2 的那一筆生命徵象 { t, spo2, o2, o2dev }；orders＝o2Orders() 的結果。
+   * 裝置以紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補；紀錄完全沒填給氧時用常規給氧醫囑，都沒有寫 RA。
+   * 回傳 { text, from }：from＝'紀錄'｜'醫囑'｜'流量'（依流量推測 HFNC）｜''（RA 或沒有資料）
+   */
+  function o2Line(v, orders = []) {
+    if (!v || v.spo2 == null) return { text: '', from: '' };
+    // 護理紀錄的「%,1.0L,Cannula」「-%,-L」：只剩單位、沒有數字的格子拿掉
+    const raw = String(v.o2 || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
+    const sets = (fio2, flow, o) => [fio2 && fio2 + '%', flow && flow + 'L', o && o.ipap && `IPAP ${o.ipap}`, o && o.epap && `EPAP ${o.epap}`, o && o.ip && `IP ${o.ip}`, o && o.peep && `PEEP ${o.peep}`].filter(Boolean);
+    const head = (dev, ss) => (ss.length ? `${dev || 'O2'}(${ss.join(',')})` : dev || 'RA');
+    const tail = ` SpO2: ${v.spo2}%`;
+    if (!raw && !v.o2dev) {
+      const o = o2OrderMain(orders, v.t);
+      return o && !o.prn ? { text: head(o.dev, sets(o.fio2, o.flow, o)) + tail, from: '醫囑' } : { text: 'RA' + tail, from: '' };
+    }
+    const s = o2Of({ t: v.t, o2: raw, o2dev: v.o2dev }, orders);
+    if (!s.on) return { text: (s.txt || 'RA') + tail, from: s.txt === 'RA' ? '' : '紀錄' };
+    // 紀錄沒寫的設定（BiPAP 的 IPAP／EPAP、只勾了裝置沒填流量）用同一種裝置的常規給氧醫囑補
+    const m = o2OrderMain(orders, v.t), o = m && !m.prn && m.dev === s.dev ? m : null;
+    const noNum = !s.fio2 && !s.flow;
+    return { text: head(s.dev, sets(noNum && o ? o.fio2 : s.fio2, noNum && o ? o.flow : s.flow, o)) + tail, from: s.from || '紀錄' };
+  }
 
-  return { o2Orders, o2OrdersAt, o2OrderMain, o2Of, abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  return { o2Orders, o2OrdersAt, o2OrderMain, o2Of, abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, o2Line, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 

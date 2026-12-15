@@ -1126,7 +1126,7 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
     const HEMOGRAM_MAIN = ['WBC', 'Hb', 'Plt', 'CRP', 'PCT'];
     // 差別計數（Seg 已附在 WBC 後面，這裡放其餘的）獨立成一段
     const HEMOGRAM_EXT = ['Band', 'Eos.', 'Baso.', 'Lym.', 'Mono.'];
-    const LIVER = ['ALT', 'AST', 'ALP', 'T-Bil', 'D-Bil', 'GGT', 'Alb', 'TP', 'NH3'];
+    const LIVER = ['AST', 'ALT', 'ALP', 'GGT', 'T-Bil', 'D-Bil', 'Alb', 'TP', 'NH3']; // 使用者 2026-12-15 的順序（ntuh-progress-revolution 的複本）
     const RENAL = ['BUN', 'CRE', 'eGFR', 'UA'];
     const ELECTROLYTES = ['Na', 'K', 'Cl', 'Ca', 'P', 'Mg'];
     const CARDIAC = ['CK', 'CK-MB', 'TnT', 'NT-proBNP', 'BNP'];

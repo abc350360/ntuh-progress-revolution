@@ -32,6 +32,7 @@
   - 「補進 [Lab]」優先找有 `[Lab]` 段的欄位。
 - 一鍵帶入（工具列的「帶入」）：把今天要更新的資料放進目前這篇 note 對應的地方。原則是只填空的地方、只加不刪；每個欄位都能 Ctrl+Z 復原，不會存檔。
   - V/S：結構化 Progress 放進 Objective（On-service 是 Physical Exam and Assessment），Free note 放進 `[V/S]` 段。那裡是空的就填入；**每一行都是 V/S 數值**（前一篇帶過來的舊數值）就整段換成新的；夾了別的字（例如 HIS 帶的 Pain 分數、手寫的描述）就不動。在時間軸上選了時間點時，帶入的是那個時間的數值。
+  - `[O2]`／`[Resp]`（也認 `[Respiratory]`、`[O2 demand]`、`[Oxygen]`、`[Ventilator]`）：有這一段才更新，寫成一行 `HFNC(30%,30L) SpO2: 99%`（和 V/S 同一筆 SpO2，時間軸選了時間點就用那個時間）。裝置以護理紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補裝置（流量 ≥20 L 不拿 N/C、面罩的醫囑，推測 HFNC）；紀錄完全沒填時用常規給氧醫囑，都沒有寫 `RA`。段落裡只有裝置、設定、SpO2 的行算給氧狀態，換成新的；`keep wean FiO2` 這類手寫的行保留。游標停在這一段時，帶入列也有「更新 [O2]」。
   - 管路：結構化 Progress 的 Assessment of Catheterization 是空的才填。Free note 只在有空的 `[Tube]` 段時填。
   - Lab：有 `[Lab]` 段就把新結果接在既有表格後面（同「補進 [Lab]」）。結構化 note 的 Assessment 沒有 `[Lab]` 段時，在最後加一段，只放上一篇之後的新抽血日。
   - 影像：寫進 `[Image]` 段，一筆一行 `<MM/DD> 檢查名稱: Impression`；有醫囑還沒報告的寫 `pending`。沒有 `[Image]` 段時接在 `[Lab]` 段後面新增；note 用的是 `[CXR]`、`[CT]` 這類分開的段落時不新增。
@@ -84,6 +85,11 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.9.25（2026-12-15）帶入 progress note 的呼吸段落（使用者：`[O2]`、`[Resp]` 也想帶入）：
+  - 一鍵帶入與游標所在段落的帶入列都會更新 `[O2]`／`[Resp]`，寫法照使用者 note：`HFNC(30%,30L) SpO2: 99%`、`N/C(2L) SpO2: 96%`、`RA SpO2: 97%`；BiPAP 從醫囑帶 IPAP／EPAP。只換給氧狀態那一行，手寫的行保留；note 沒有這一段就不加。
+  - 給氧判讀修正（時間軸、交班單共用）：紀錄只有數字、流量 ≥20 L 時，不再拿 N/C、面罩的醫囑當裝置（原本會寫成 `N/C 30L`），改依流量推測 HFNC。
+  - Lab 的 Liver 欄位順序改成 `AST ALT ALP GGT T-Bil D-Bil Alb`（之後 TP、NH3）：改的是 `vendor/lab-summary.user.js` 的 `LIVER`。note 裡已經有的 Liver 表格補新列時照原本的表頭對齊，不會打亂；新的表用新順序。病房清單注入交班 console 版確認 01 床的表頭是 `AST  ALT  ALP  GGT  T-Bil  D-Bil  Alb`。**其他專案的 lab-summary 複本（ntuh-progress-writer、ntuh-admission-writer、NTUH-helper-labtable）沒有跟著改。**
+  - 驗證：單元測試通過；模擬頁 15 項通過（頁面載入後立刻跑偶爾會有幾項失敗，上一版也一樣，等 3 秒連跑 3 次都過）。11-02 病程頁（沒有開著的 note）注入 console 版，用 `dryRun` 試三種假 note：空的 `[O2]` 填入、HIS 存壞的舊行換掉、`[Resp]` 裡手寫的兩行保留，按第二次不重複；沒有寫進任何欄位。病房清單 5 位用真資料算 [O2] 一行：HFNC 那位是 `HFNC(30%,30L) SpO2: 98%`，和使用者 note 一致，其他是 RA。**還沒在真的 note 上按過帶入。** 2026-12-15 已更新 ego lite 的 Tampermonkey（v0.9.24 → v0.9.25），從後台編輯器讀回的原始碼與 `dist/pn-workspace.user.js` 相同。
 - v0.9.24（2026-12-15）[Pathogen] 的 Sp/C（使用者：11-02 12/03 兩套痰只出現一行 `Sp/C: Mixed flora`，GS 其實有 GPC in cluster 這類可以參考）：
   - 培養只長正常菌叢時，同一個檢體的 GS 接在培養後面；同一天兩套培養結果不同分兩行（原本併成一行，兩套都是 Mixed flora 就只剩一行）。
   - 說明欄「痰檢體品質不良建議重新送檢」→ 那一行最後寫 `, 品質差`。

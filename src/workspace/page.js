@@ -612,6 +612,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       else skip.push(`V/S：${nm(o)} 已有其他內容`);
     }
 
+    // 1b. [O2]／[Resp]：有這一段才更新（給氧狀態那一行換成最近一筆 SpO2 的，手寫的其他行保留）
+    const o2Ta = all.find((t) => linesOf(t).some((l) => O2_HEAD.test(l)));
+    if (o2Ta) { const r = o2MergeInto(o2Ta); if (r.why) skip.push('O2：' + r.why); else done.push(`${free ? '' : nm(o2Ta) + ' 的 '}[O2]（${o2Msg(r)}）`); }
+
     // 2. 管路：只填空的。free note 的 [Tube] 段通常有手寫的細節，有內容就不動也不提
     if (tubes.text) {
       if (free) {
@@ -701,6 +705,47 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
+  /* ---------- [O2]／[Resp]：最近一筆 SpO2 的給氧與 SpO2，一行「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15） ---------- */
+  // 段落標題和交班單的別名一樣（handoff-core.js 的 KIND 'o2'）
+  const O2_HEAD = /^\s*\[(?:O2(?:\s+demand)?|Oxygen|Resp(?:iratory|iration)?|Ventilat(?:ion|or))\]/i;
+  // 只有裝置、設定、SpO2 的行才算「給氧狀態」，換成新的；「keep HFNC, wean FiO2」這類手寫的保留。
+  // U+FFFD：HIS 存檔把「%,」弄壞的殘字（2026-12-15 看到「HFNC(30�000 000030L)」），也當成狀態行換掉
+  const O2_DEV_WORD = /\b(?:HFNC|N\/?C|NC|NRM|Mask|BiPAP|CPAP|Vent(?:ilator)?|MV|Collar|Trach|T-?piece|Venturi|VCR|RA|room\s+air|cannula|O2)\b/gi;
+  const o2Status = (l) => {
+    const t = String(l).trim();
+    if (!t) return false;
+    const rest = t.replace(/SpO2\s*[:：]?\s*\d{2,3}\s*%?/gi, '').replace(O2_DEV_WORD, '').replace(/\b(?:FiO2|IPAP|EPAP|PEEP|IP)\b/gi, '')
+      .replace(/\d+(?:\.\d+)?\s*(?:%|L(?:\/min)?|lpm)?/gi, '').replace(/[\s(),/:：;=-]|\uFFFD/g, '');
+    return rest === '';
+  };
+  /** 換掉段落裡的給氧狀態行（放在第一個狀態行的位置），沒有狀態行就加在段首；其他行不動 */
+  function o2MergeInto(ta) {
+    if (M.loading.has('tpr') || M.loading.has('orders')) return { why: '生命徵象或醫囑還在載入' };
+    const o2 = view.o2Text();
+    if (!o2.text) return { why: '沒有 SpO2 紀錄' };
+    const lines = linesOf(ta);
+    const b = block(lines, O2_HEAD);
+    if (!b) return { why: 'note 裡沒有 [O2]／[Resp] 段' };
+    const cur = lines.slice(b.from, b.to);
+    const hit = cur.map((l, i) => (o2Status(l) ? i : -1)).filter((i) => i >= 0);
+    if (hit.length === 1 && cur[hit[0]].trim() === o2.text) return { why: '[O2] 已經是最新的' };
+    // 第一個狀態行之前的都是手寫的行，新的一行放在它們後面；其他狀態行拿掉
+    const at = hit.length ? hit[0] : 0;
+    const rest = cur.filter((_, i) => !hit.includes(i));
+    lines.splice(b.from, b.to - b.from, ...rest.slice(0, at), o2.text, ...rest.slice(at));
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { text: o2.text, from: o2.from, when: o2.when, swapped: hit.length > 0 };
+  }
+  const o2Msg = (r) => `${r.swapped ? '換成' : '填入'} ${r.when} 的 ${r.text}${r.from === '醫囑' ? '，裝置依醫囑' : r.from === '流量' ? '，依流量推測 HFNC' : ''}`;
+  function o2Merge() {
+    const ta = (shown(picked) && linesOf(picked).some((l) => O2_HEAD.test(l)) && !picked.readOnly && !picked.disabled ? picked : null) || fields().find((t) => linesOf(t).some((l) => O2_HEAD.test(l)) && !t.readOnly && !t.disabled);
+    if (!ta) { view.say('note 裡沒有 [O2]／[Resp] 段', 'warn'); return; }
+    const r = o2MergeInto(ta);
+    view.say(r.why || `已更新${where(ta)} [O2]：${o2Msg(r)}（Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
+  }
+
   /* ---------- [Nutrition]：膳食醫令＋今天的含糖點滴與靜脈營養（和交班單同一套寫法） ---------- */
   // 只加不刪：已經有的那一行不動；同一種點滴（品名相同）劑量或頻率變了就換掉那一行；「IV ≈N kcal/d」總和換成新的；其餘接在段尾
   const NUTRI_HEAD = /^\s*\[(?:Nutrition|Nutri|Diet|營養|飲食)\]/i;
@@ -742,6 +787,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
     [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
     [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'], [/^(?:Nutrition|Nutri|Diet|營養|飲食)$/i, 'nutrition'],
+    [/^(?:O2(?:\s+demand)?|Oxygen|Resp(?:iratory|iration)?|Ventilat(?:ion|or))$/i, 'o2'],
   ];
   /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
   function sectionAt(ta) {
@@ -778,6 +824,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
       case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
       case 'nutrition': { const ls = nutriItems(); return ls.length ? { title: '[Nutrition]', items: [{ label: '更新 [Nutrition]', act: nutriMerge, main: true, tip: '飲食醫令與今天的含糖點滴、PPN／TPN：沒寫的接在段尾，同一種點滴劑量或頻率變了就換掉那一行；其他手寫的不動' }, { label: '全部', text: ls.join('\n') }, ...ls.map((l) => ({ label: l, text: l }))] } : { title: '[Nutrition]', hint: M.loading.has('diet') || M.loading.has('meds') ? '飲食醫令與給藥紀錄載入中…' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' }; }
+      case 'o2': { const o = view.o2Text(); return o.text ? { title: '[O2]', items: [{ label: '更新 [O2]', act: o2Merge, main: true, tip: '給氧狀態那一行換成最近一筆 SpO2 的裝置、設定與 SpO2（時間軸有選時間點就用那個時間）；手寫的其他行不動' }, { label: `${o.when}${o.from === '醫囑' ? '（裝置依醫囑）' : ''}`, text: o.text }] } : { title: '[O2]', hint: M.loading.has('tpr') ? '生命徵象載入中…' : '沒有 SpO2 紀錄' }; }
       case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
       default: return null;
     }
@@ -1077,7 +1124,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const ta = { __dry: true, value: String(text || ''), id: 'dry', scrollTop: 0, readOnly: false, disabled: false, setSelectionRange() {} };
     const lab = labMergeInto(ta);
     const pa = datedMergeInto(ta, pathogenEntries(), PATHOGEN, true);
-    return { lab, pa, text: ta.value };
+    const o2 = o2MergeInto(ta);
+    return { lab, pa, o2, text: ta.value };
   }
   window.__pnw = { M, destroy, dryRun, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
 })();

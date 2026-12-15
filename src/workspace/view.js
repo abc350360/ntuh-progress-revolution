@@ -202,6 +202,7 @@ const PNW_VIEW = (() => {
     // 最接近某個時間、而且有這個欄位的那一筆（一小時內）；點時間軸選取時間點時用
     const nearField = (k, at) => { let b; for (const v of M.vitals || []) if (v[k] != null && Math.abs(v.t - at) <= H && (!b || Math.abs(v.t - at) < Math.abs(b.t - at))) b = v; return b; };
     let geo = null;
+    let curO2 = null;   // 目前 [O2] 一行會給的文字（和 V/S 同一筆 SpO2）
     let curVs = null;   // 目前「插入 V/S」會給的文字（最後一筆，或在時間軸上選的時間點）
     const tubeLine = (l) => `${l.name.replace(/[（(].*$/, '').trim() || l.name}${fin(l.since) ? ` since ${md(l.since)} (D${dayNo(l.since)})` : ''}`;
     /* ---------- 生命徵象的嚴重度 ---------- */
@@ -554,6 +555,7 @@ const PNW_VIEW = (() => {
         return lines.join('\n');
       };
       curVs = { text: vsText, when: PIN != null ? `${md(PIN)} ${hm(PIN)} ` : '最後一筆' };
+      curO2 = { v: ls, when: ls ? `${md(ls.t)} ${hm(ls.t)}` : '' };
       const dash = '<span class="s">—</span>';
       // 上次發燒（≥ 38 °C）：在抓到的全部生命徵象裡找，不只看時間軸目前的範圍；沒有的話寫出查了幾天
       const fev = [...all].reverse().find((v) => v.temp != null && v.temp >= 38);
@@ -1147,6 +1149,8 @@ const PNW_VIEW = (() => {
       return { text: m.groups.map((g) => fmtGroup(g, idx, m)).filter(Boolean).join('\n'), days: idx.map((i) => m.cols[i].d).join('、') };
     }
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
+    // [O2]／[Resp] 一行（handoff-core.js 的 o2Line）：{ text, from, when }
+    const o2Out = () => (curO2 && curO2.v ? { ...PNW_HANDOFF_CORE.o2Line(curO2.v, o2Orders()), when: curO2.when } : { text: '', from: '', when: '' });
     const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
     // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
     function abxItems() {
@@ -1181,7 +1185,7 @@ const PNW_VIEW = (() => {
       box.innerHTML = `<b>${esc(model.title)}</b>${btns}${model.hint ? `<span class="hint">${esc(model.hint)}</span>` : ''}`;
       box.hidden = false;
     }
-    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, o2Text: o2Out, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();

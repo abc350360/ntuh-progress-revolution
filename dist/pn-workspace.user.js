@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.9.24
+// @version      0.9.25
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -1136,7 +1136,7 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
     const HEMOGRAM_MAIN = ['WBC', 'Hb', 'Plt', 'CRP', 'PCT'];
     // 差別計數（Seg 已附在 WBC 後面，這裡放其餘的）獨立成一段
     const HEMOGRAM_EXT = ['Band', 'Eos.', 'Baso.', 'Lym.', 'Mono.'];
-    const LIVER = ['ALT', 'AST', 'ALP', 'T-Bil', 'D-Bil', 'GGT', 'Alb', 'TP', 'NH3'];
+    const LIVER = ['AST', 'ALT', 'ALP', 'GGT', 'T-Bil', 'D-Bil', 'Alb', 'TP', 'NH3']; // 使用者 2026-12-15 的順序（ntuh-progress-revolution 的複本）
     const RENAL = ['BUN', 'CRE', 'eGFR', 'UA'];
     const ELECTROLYTES = ['Na', 'K', 'Cl', 'Ca', 'P', 'Mg'];
     const CARDIAC = ['CK', 'CK-MB', 'TnT', 'NT-proBNP', 'BNP'];
@@ -5162,7 +5162,7 @@ const PNW_HANDOFF_CORE = (() => {
         continue;
       }
       if (open.has(key)) continue;   // ReNew、修改但設定沒變
-      const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
+      const r = { a: o.ms, b: null, dev: d[1], rank: d[2], fio2, flow, ipap, epap, ip, peep, prn, txt: txt + (prn ? ' PRN' : ''), name: head };
       list.push(r); open.set(key, r);
     }
     return list;
@@ -5182,16 +5182,41 @@ const PNW_HANDOFF_CORE = (() => {
     else {
       const t = devOf(raw);
       if (t) { dev = t[1]; rank = t[2]; from = '紀錄'; }
-      else if (v && v.t != null && (fio2 || flow)) { const o = o2OrderMain(orders, v.t); if (o && !o.prn) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
+      // 流量 ≥ 20 L 時低流量裝置（N/C、面罩，等級 < HFNC）的醫囑不拿來補：鼻導管給不到 30 L，照下面依流量推測 HFNC（2026-12-15）
+      else if (v && v.t != null && (fio2 || flow)) { const o = o2OrderMain(orders, v.t); if (o && !o.prn && !(flow >= 20 && o.rank < 4)) { dev = o.dev; rank = o.rank; from = '醫囑'; } }
     }
     if (!dev && flow >= 20) { dev = 'HFNC'; rank = 4; from = '流量'; }
     if (!fio2 && !flow && !dev) return { on: !/^21\s*%?$/.test(raw), rank: null, est: null, txt: raw };
     if (fio2 === 21 && !flow && !dev) return { on: false, rank: 0, est: 21, txt: 'RA' };
     const est = fio2 || (flow ? Math.min(90, 21 + 4 * flow) : 30);
-    return { on: true, rank, est, from, dev, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
+    return { on: true, rank, est, from, dev, fio2, flow, txt: [dev, fio2 && fio2 + '%', flow && flow + 'L'].filter(Boolean).join(' ') };
   };
+  /**
+   * 病程 note 的 [O2]／[Resp] 一行：「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15 照自己 note 的寫法）。
+   * v＝有 SpO2 的那一筆生命徵象 { t, spo2, o2, o2dev }；orders＝o2Orders() 的結果。
+   * 裝置以紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補；紀錄完全沒填給氧時用常規給氧醫囑，都沒有寫 RA。
+   * 回傳 { text, from }：from＝'紀錄'｜'醫囑'｜'流量'（依流量推測 HFNC）｜''（RA 或沒有資料）
+   */
+  function o2Line(v, orders = []) {
+    if (!v || v.spo2 == null) return { text: '', from: '' };
+    // 護理紀錄的「%,1.0L,Cannula」「-%,-L」：只剩單位、沒有數字的格子拿掉
+    const raw = String(v.o2 || '').split(/\s*,\s*/).map((x) => x.trim()).filter((x) => x && !/^-?(?:%|L|L\/min)?$/i.test(x)).join(' ');
+    const sets = (fio2, flow, o) => [fio2 && fio2 + '%', flow && flow + 'L', o && o.ipap && `IPAP ${o.ipap}`, o && o.epap && `EPAP ${o.epap}`, o && o.ip && `IP ${o.ip}`, o && o.peep && `PEEP ${o.peep}`].filter(Boolean);
+    const head = (dev, ss) => (ss.length ? `${dev || 'O2'}(${ss.join(',')})` : dev || 'RA');
+    const tail = ` SpO2: ${v.spo2}%`;
+    if (!raw && !v.o2dev) {
+      const o = o2OrderMain(orders, v.t);
+      return o && !o.prn ? { text: head(o.dev, sets(o.fio2, o.flow, o)) + tail, from: '醫囑' } : { text: 'RA' + tail, from: '' };
+    }
+    const s = o2Of({ t: v.t, o2: raw, o2dev: v.o2dev }, orders);
+    if (!s.on) return { text: (s.txt || 'RA') + tail, from: s.txt === 'RA' ? '' : '紀錄' };
+    // 紀錄沒寫的設定（BiPAP 的 IPAP／EPAP、只勾了裝置沒填流量）用同一種裝置的常規給氧醫囑補
+    const m = o2OrderMain(orders, v.t), o = m && !m.prn && m.dev === s.dev ? m : null;
+    const noNum = !s.fio2 && !s.flow;
+    return { text: head(s.dev, sets(noNum && o ? o.fio2 : s.fio2, noNum && o ? o.flow : s.flow, o)) + tail, from: s.from || '紀錄' };
+  }
 
-  return { o2Orders, o2OrdersAt, o2OrderMain, o2Of, abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
+  return { o2Orders, o2OrdersAt, o2OrderMain, o2Of, abxReason, medGroups, kindOf, sections, headDate, msOf, entries, timelineOf, todayEvent, mergeEntries, courseText, isNarrative, diagnosisOf, hpiOf, admNorm, bucket, trimLab, pullLab, align, hash, deidentify, prompt, prompts, parseReply, entriesFromCourse, tsv, sheetHtml, dw, abbreviate, imgName, pathoPositive, FLORA, allNeg, o2Line, fluidKcal, medName, isNutri, nutriLines, nutritionLines };
 })();
 if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else window.PNW_HANDOFF_CORE = PNW_HANDOFF_CORE;
 
@@ -5400,6 +5425,7 @@ const PNW_VIEW = (() => {
     // 最接近某個時間、而且有這個欄位的那一筆（一小時內）；點時間軸選取時間點時用
     const nearField = (k, at) => { let b; for (const v of M.vitals || []) if (v[k] != null && Math.abs(v.t - at) <= H && (!b || Math.abs(v.t - at) < Math.abs(b.t - at))) b = v; return b; };
     let geo = null;
+    let curO2 = null;   // 目前 [O2] 一行會給的文字（和 V/S 同一筆 SpO2）
     let curVs = null;   // 目前「插入 V/S」會給的文字（最後一筆，或在時間軸上選的時間點）
     const tubeLine = (l) => `${l.name.replace(/[（(].*$/, '').trim() || l.name}${fin(l.since) ? ` since ${md(l.since)} (D${dayNo(l.since)})` : ''}`;
     /* ---------- 生命徵象的嚴重度 ---------- */
@@ -5752,6 +5778,7 @@ const PNW_VIEW = (() => {
         return lines.join('\n');
       };
       curVs = { text: vsText, when: PIN != null ? `${md(PIN)} ${hm(PIN)} ` : '最後一筆' };
+      curO2 = { v: ls, when: ls ? `${md(ls.t)} ${hm(ls.t)}` : '' };
       const dash = '<span class="s">—</span>';
       // 上次發燒（≥ 38 °C）：在抓到的全部生命徵象裡找，不只看時間軸目前的範圍；沒有的話寫出查了幾天
       const fev = [...all].reverse().find((v) => v.temp != null && v.temp >= 38);
@@ -6345,6 +6372,8 @@ const PNW_VIEW = (() => {
       return { text: m.groups.map((g) => fmtGroup(g, idx, m)).filter(Boolean).join('\n'), days: idx.map((i) => m.cols[i].d).join('、') };
     }
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
+    // [O2]／[Resp] 一行（handoff-core.js 的 o2Line）：{ text, from, when }
+    const o2Out = () => (curO2 && curO2.v ? { ...PNW_HANDOFF_CORE.o2Line(curO2.v, o2Orders()), when: curO2.when } : { text: '', from: '', when: '' });
     const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
     // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
     function abxItems() {
@@ -6379,7 +6408,7 @@ const PNW_VIEW = (() => {
       box.innerHTML = `<b>${esc(model.title)}</b>${btns}${model.hint ? `<span class="hint">${esc(model.hint)}</span>` : ''}`;
       box.hidden = false;
     }
-    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, o2Text: o2Out, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();
@@ -6999,6 +7028,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       else skip.push(`V/S：${nm(o)} 已有其他內容`);
     }
 
+    // 1b. [O2]／[Resp]：有這一段才更新（給氧狀態那一行換成最近一筆 SpO2 的，手寫的其他行保留）
+    const o2Ta = all.find((t) => linesOf(t).some((l) => O2_HEAD.test(l)));
+    if (o2Ta) { const r = o2MergeInto(o2Ta); if (r.why) skip.push('O2：' + r.why); else done.push(`${free ? '' : nm(o2Ta) + ' 的 '}[O2]（${o2Msg(r)}）`); }
+
     // 2. 管路：只填空的。free note 的 [Tube] 段通常有手寫的細節，有內容就不動也不提
     if (tubes.text) {
       if (free) {
@@ -7088,6 +7121,47 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
+  /* ---------- [O2]／[Resp]：最近一筆 SpO2 的給氧與 SpO2，一行「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15） ---------- */
+  // 段落標題和交班單的別名一樣（handoff-core.js 的 KIND 'o2'）
+  const O2_HEAD = /^\s*\[(?:O2(?:\s+demand)?|Oxygen|Resp(?:iratory|iration)?|Ventilat(?:ion|or))\]/i;
+  // 只有裝置、設定、SpO2 的行才算「給氧狀態」，換成新的；「keep HFNC, wean FiO2」這類手寫的保留。
+  // U+FFFD：HIS 存檔把「%,」弄壞的殘字（2026-12-15 看到「HFNC(30�000 000030L)」），也當成狀態行換掉
+  const O2_DEV_WORD = /\b(?:HFNC|N\/?C|NC|NRM|Mask|BiPAP|CPAP|Vent(?:ilator)?|MV|Collar|Trach|T-?piece|Venturi|VCR|RA|room\s+air|cannula|O2)\b/gi;
+  const o2Status = (l) => {
+    const t = String(l).trim();
+    if (!t) return false;
+    const rest = t.replace(/SpO2\s*[:：]?\s*\d{2,3}\s*%?/gi, '').replace(O2_DEV_WORD, '').replace(/\b(?:FiO2|IPAP|EPAP|PEEP|IP)\b/gi, '')
+      .replace(/\d+(?:\.\d+)?\s*(?:%|L(?:\/min)?|lpm)?/gi, '').replace(/[\s(),/:：;=-]|\uFFFD/g, '');
+    return rest === '';
+  };
+  /** 換掉段落裡的給氧狀態行（放在第一個狀態行的位置），沒有狀態行就加在段首；其他行不動 */
+  function o2MergeInto(ta) {
+    if (M.loading.has('tpr') || M.loading.has('orders')) return { why: '生命徵象或醫囑還在載入' };
+    const o2 = view.o2Text();
+    if (!o2.text) return { why: '沒有 SpO2 紀錄' };
+    const lines = linesOf(ta);
+    const b = block(lines, O2_HEAD);
+    if (!b) return { why: 'note 裡沒有 [O2]／[Resp] 段' };
+    const cur = lines.slice(b.from, b.to);
+    const hit = cur.map((l, i) => (o2Status(l) ? i : -1)).filter((i) => i >= 0);
+    if (hit.length === 1 && cur[hit[0]].trim() === o2.text) return { why: '[O2] 已經是最新的' };
+    // 第一個狀態行之前的都是手寫的行，新的一行放在它們後面；其他狀態行拿掉
+    const at = hit.length ? hit[0] : 0;
+    const rest = cur.filter((_, i) => !hit.includes(i));
+    lines.splice(b.from, b.to - b.from, ...rest.slice(0, at), o2.text, ...rest.slice(at));
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { text: o2.text, from: o2.from, when: o2.when, swapped: hit.length > 0 };
+  }
+  const o2Msg = (r) => `${r.swapped ? '換成' : '填入'} ${r.when} 的 ${r.text}${r.from === '醫囑' ? '，裝置依醫囑' : r.from === '流量' ? '，依流量推測 HFNC' : ''}`;
+  function o2Merge() {
+    const ta = (shown(picked) && linesOf(picked).some((l) => O2_HEAD.test(l)) && !picked.readOnly && !picked.disabled ? picked : null) || fields().find((t) => linesOf(t).some((l) => O2_HEAD.test(l)) && !t.readOnly && !t.disabled);
+    if (!ta) { view.say('note 裡沒有 [O2]／[Resp] 段', 'warn'); return; }
+    const r = o2MergeInto(ta);
+    view.say(r.why || `已更新${where(ta)} [O2]：${o2Msg(r)}（Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
+  }
+
   /* ---------- [Nutrition]：膳食醫令＋今天的含糖點滴與靜脈營養（和交班單同一套寫法） ---------- */
   // 只加不刪：已經有的那一行不動；同一種點滴（品名相同）劑量或頻率變了就換掉那一行；「IV ≈N kcal/d」總和換成新的；其餘接在段尾
   const NUTRI_HEAD = /^\s*\[(?:Nutrition|Nutri|Diet|營養|飲食)\]/i;
@@ -7129,6 +7203,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     [/^(?:Abx|Antibiotics?|抗生素)$/i, 'abx'], [/^Labs?$/i, 'lab'], [/^(?:Pathogens?|Cultures?|Cul|C\/S)$/i, 'pathogen'],
     [/^(?:Images?|CXR|CT|MRI|KUB|X-?ray|Echo|Sono|Imaging)$/i, 'image'], [/^(?:V\/S|VS|Vital signs?)$/i, 'vs'], [/^(?:Tubes?|Lines?|Catheters?|管路)$/i, 'tube'],
     [/^(?:Meds?|Medications?|用藥)$/i, 'med'], [/^(?:I\/O|IO)$/i, 'io'], [/^Events?$/i, 'event'], [/^(?:Nutrition|Nutri|Diet|營養|飲食)$/i, 'nutrition'],
+    [/^(?:O2(?:\s+demand)?|Oxygen|Resp(?:iratory|iration)?|Ventilat(?:ion|or))$/i, 'o2'],
   ];
   /** 游標所在的段落：往上找最近的 [名稱] 標題（日期 [11/14] 不算）；碰到 ==…== 就停 */
   function sectionAt(ta) {
@@ -7165,6 +7240,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
       case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
       case 'nutrition': { const ls = nutriItems(); return ls.length ? { title: '[Nutrition]', items: [{ label: '更新 [Nutrition]', act: nutriMerge, main: true, tip: '飲食醫令與今天的含糖點滴、PPN／TPN：沒寫的接在段尾，同一種點滴劑量或頻率變了就換掉那一行；其他手寫的不動' }, { label: '全部', text: ls.join('\n') }, ...ls.map((l) => ({ label: l, text: l }))] } : { title: '[Nutrition]', hint: M.loading.has('diet') || M.loading.has('meds') ? '飲食醫令與給藥紀錄載入中…' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' }; }
+      case 'o2': { const o = view.o2Text(); return o.text ? { title: '[O2]', items: [{ label: '更新 [O2]', act: o2Merge, main: true, tip: '給氧狀態那一行換成最近一筆 SpO2 的裝置、設定與 SpO2（時間軸有選時間點就用那個時間）；手寫的其他行不動' }, { label: `${o.when}${o.from === '醫囑' ? '（裝置依醫囑）' : ''}`, text: o.text }] } : { title: '[O2]', hint: M.loading.has('tpr') ? '生命徵象載入中…' : '沒有 SpO2 紀錄' }; }
       case 'event': return { title: '[Event]', hint: '寫好、存檔之後打開左上角的筆記「Timeline; Course」，這裡會出現「接上 [Event]」' };
       default: return null;
     }
@@ -7464,7 +7540,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const ta = { __dry: true, value: String(text || ''), id: 'dry', scrollTop: 0, readOnly: false, disabled: false, setSelectionRange() {} };
     const lab = labMergeInto(ta);
     const pa = datedMergeInto(ta, pathogenEntries(), PATHOGEN, true);
-    return { lab, pa, text: ta.value };
+    const o2 = o2MergeInto(ta);
+    return { lab, pa, o2, text: ta.value };
   }
   window.__pnw = { M, destroy, dryRun, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
 })();

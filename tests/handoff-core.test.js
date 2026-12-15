@@ -469,6 +469,25 @@ t('給氧判讀：裝置以紀錄為準，只有數字時用當時的常規給�
   assert.deepStrictEqual(C.o2Of({ t: h(5), o2: '2L' }).txt, '2L'); // 沒給醫囑
 });
 
+t('病程 note 的 [O2] 一行：HFNC(30%,30L) SpO2: 99%（使用者 2026-12-15）', () => {
+  const h = (x) => x * 3600e3;
+  const ord = C.o2Orders([
+    { ms: h(1), name: 'On O2 nasal cannula 特殊醫囑 2 L/min', act: '新增' },
+    { ms: h(10), name: 'On O2 nasal cannula 特殊醫囑 2 L/min', act: '刪除' },
+    { ms: h(20), name: 'On BiPAP with facial mask 特殊醫囑 IPAP 12 EPAP 6 FiO2: 40%', act: '新增' },
+  ]);
+  const f = (t, o2, spo2 = 96, o2dev) => { const r = C.o2Line({ t: h(t), o2, spo2, o2dev }, ord); return [r.text, r.from]; };
+  assert.deepStrictEqual(f(5, '30%,30L'), ['HFNC(30%,30L) SpO2: 96%', '流量']);
+  assert.deepStrictEqual(f(5, '%,1.0L,Cannula'), ['N/C(1L) SpO2: 96%', '紀錄']);
+  assert.deepStrictEqual(f(5, '3L'), ['N/C(3L) SpO2: 96%', '醫囑']);          // 只有數字：裝置依醫囑
+  assert.deepStrictEqual(f(5, ''), ['N/C(2L) SpO2: 96%', '醫囑']);            // 紀錄沒填：用常規給氧醫囑
+  assert.deepStrictEqual(f(11, ''), ['RA SpO2: 96%', '']);                     // 醫囑已刪、紀錄沒填
+  assert.deepStrictEqual(f(11, '3L'), ['O2(3L) SpO2: 96%', '紀錄']);          // 有數字、沒裝置也沒醫囑：不猜裝置
+  assert.deepStrictEqual(f(21, '', 98, 'BiPAP'), ['BiPAP(40%,IPAP 12,EPAP 6) SpO2: 98%', '紀錄']); // 只勾裝置：設定用同裝置的醫囑
+  assert.deepStrictEqual(f(11, '21%'), ['RA SpO2: 96%', '']);
+  assert.deepStrictEqual(C.o2Line(null, ord), { text: '', from: '' });
+});
+
 t('入摘病史：去掉 History taken by 那行與 Present illness 標題', () => {
   const adm = '病史(Brief History)\nHistory taken by M6甲, revised by Y2乙\n\n【Present illness】\nThis is a 80-year-old male.\nFever since 12/04.\n個人史(Personal History)\nnil';
   assert.strictEqual(C.hpiOf(adm), 'This is a 80-year-old male.\nFever since 12/04.');

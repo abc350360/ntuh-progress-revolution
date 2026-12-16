@@ -94,7 +94,7 @@
 - v0.11.0（2026-12-16）時間軸標數字、Lab 全部顯示與帶入勾選、檢驗分組（使用者）：
   - 時間軸各列（體溫、心跳、呼吸、SBP、SpO₂、血糖）每個點都標數值，見上面「顏色」。
   - Lab 預設近 14 天；全部項目都顯示，勾選改成「帶入」，預設見上面「每個區塊標題…」那段。`src/pn-lab.js` 的 `opts.hide` 多認「組名|欄位」（只在那一組不帶）。
-  - 檢驗整理（`vendor/lab-summary.user.js`）：FDP 放進 Coagulation（D-dimer 後面）；Cortisol（報告寫 `Cortisol DL`）、ACTH 新增一組 `Adrenal`，排在 Thyroid 後面；A gas 的順序改成 `pH PCO2 PO2 HCO3 BE LA SO2 FiO2`。`src/pn-lab.js` 的醫囑對照加 FDP → Coagulation、ACTH／Cortisol → Adrenal（pending 放回這兩組）。FDP 的報告欄位名稱還沒在真資料看過，先認 `FDP`、`F.D.P.`、`FDP(STAT)`；如果 FDP 還出現在 Others，就是名稱不一樣。這兩處都還沒同步到 ntuh-progress-writer、ntuh-admission-writer、NTUH-helper-labtable 的複本。
+  - 檢驗整理（`vendor/lab-summary.user.js`）：FDP 放進 Coagulation（D-dimer 後面）；Cortisol（報告寫 `Cortisol DL`）、ACTH 新增一組 `Adrenal`，排在 Thyroid 後面；A gas 的順序改成 `pH PCO2 PO2 HCO3 BE LA SO2 FiO2`。`src/pn-lab.js` 的醫囑對照加 FDP → Coagulation、ACTH／Cortisol → Adrenal（pending 放回這兩組）。FDP 的報告欄位名稱還沒在真資料看過，先認 `FDP`、`F.D.P.`、`FDP(STAT)`；如果 FDP 還出現在 Others，就是名稱不一樣。2026-12-16 已同步（v0.11.1 的版本）：ntuh-progress-writer 的 `src/pn-lab.js`、`vendor/lab-summary.user.js` 與 ntuh-admission-writer 的 `vendor/` 兩個檔整份複製（原本和這邊上一版完全相同），兩邊建置通過，pn-lab 單元測試各 33 項、admission-writer 7 項通過；NTUH-helper-labtable 是另一版，只改分組那幾行（v0.8.3）。三邊都只在本機 commit。
   - 工具列圖示：清單、交班、放大、精簡、展開各用不同的圖示（原本清單與交班一樣、放大／精簡／展開一樣）。
   - 驗證：單元測試（含新增的「組名|欄位」與 FDP／Adrenal pending）、模擬頁 `&fixture=long-stay-2`。2026-12-16 在 ego lite 開一位 11D 病人的病程頁注入 console 版唯讀確認：Lab 近 14 天、DC 與 eGFR 不勾、A gas 的 LA 在 BE 下面且只勾 pH～LA 加 PO2（Na、K、Cl、Hb、iCa、Glucose、FiO2、SO2 不勾）、分組裡有 Adrenal；時間軸每個點都有數字、血壓只標 SBP；這位病人有自備藥，「自備」標籤在真資料上確認過。沒有按插入或帶入。
 - v0.10.0（2026-12-16）目前用藥接給藥紀錄、生命徵象放大與收合、加 GCS／血糖／尿量／排便、分割畫面可拖曳（使用者）：

@@ -306,7 +306,8 @@ tbody tr { border-top: 1px solid var(--line-soft); }
 .sec.folded .fold .ic { transform: rotate(-90deg); }
 .sec.folded .sec-b { display: none; }
 .sec.folded .sec-h { border-bottom: 0; }
-.lab td:first-child:has(.labck) { display: flex; align-items: center; }
+.lab tr:not(.g) td:first-child:has(.labck) { display: flex; align-items: center; }
+.lab tr.g .labck { vertical-align: -2px; }
 .labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }
 .lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }
 .handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }
@@ -431,3 +432,4 @@ tbody tr { border-top: 1px solid var(--line-soft); }
 .mk.prn { background: var(--lo-bg); color: var(--lo); }
 .mar .none { color: var(--ink-3); }
 .tl-sum .s, .tl-sum .sub, .tl-sum .fev, .tl-sum .ib { display: none; }
+#tlSvg text.lab.s0 { fill: var(--ink-2); }

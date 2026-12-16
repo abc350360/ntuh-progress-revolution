@@ -95,11 +95,12 @@
     const TUMOR_MARKER = ['CgA', 'CEA', 'CA19-9', 'AFP', 'PSA', 'CA-125', 'CA15-3', 'SCC', 'NSE'];
     const SEROLOGY = ['HBsAg', 'Anti-HBs', 'Anti-HBc', 'Anti-HCV', 'HIV', 'VDRL']; // Anti-HBc：使用者 2026-12-15（ntuh-progress-revolution 的複本）
     const THYROID = ['TSH', 'Free T4', 'T4', 'T3'];
+    const ADRENAL = ['Cortisol', 'ACTH']; // 使用者 2026-12-16（ntuh-progress-revolution 的複本）
     const OTHERS = ['Glucose', 'HbA1c', 'LDH', 'AMY', 'Lip', 'VIT. B12', 'Folic Acid', 'LA'];
     // VBG 的 PO2 沒有臨床意義，只有 ABG 才看；LA 併進氣體分析一起呈現
     const VGAS_ORDER = ['pH', 'PCO2', 'HCO3', 'BE', 'LA'];
-    const AGAS_ORDER = ['pH', 'PCO2', 'PO2', 'HCO3', 'BE', 'SO2', 'FiO2', 'LA'];
-    const COAG = ['PT', 'INR', 'aPTT', 'PTT', 'D-dimer', 'Fibrinogen'];
+    const AGAS_ORDER = ['pH', 'PCO2', 'PO2', 'HCO3', 'BE', 'LA', 'SO2', 'FiO2']; // LA 接在 BE 下：使用者 2026-12-16（ntuh-progress-revolution 的複本）
+    const COAG = ['PT', 'INR', 'aPTT', 'PTT', 'D-dimer', 'FDP', 'Fibrinogen']; // FDP：使用者 2026-12-16（ntuh-progress-revolution 的複本）
     const STOOL_ORDER = ['WBC', 'RBC', 'OB'];
 
     // 只會出現在血氣報告的項目名（血液生化單不會有這些）
@@ -150,6 +151,7 @@
         ['Lipid', LIPID, []],
         ['Tumor marker', TUMOR_MARKER, []],
         ['Thyroid', THYROID, []],
+        ['Adrenal', ADRENAL, []],
         ['Serology', SEROLOGY, []],
     ];
 
@@ -212,6 +214,9 @@
         'NT-pro BNP': 'NT-proBNP', 'BNP': 'BNP',
         'PT': 'PT', 'PT INR': 'INR', 'PTT': 'PTT',
         'D-dimer': 'D-dimer', 'Fibrinogen': 'Fibrinogen',
+        'FDP': 'FDP', 'F.D.P.': 'FDP', 'FDP(STAT)': 'FDP',
+        // 腎上腺
+        'Cortisol DL': 'Cortisol', 'Cortisol': 'Cortisol', 'ACTH': 'ACTH',
         'aPTT': 'aPTT',
         'Ammonia N': 'NH3', 'Ammonia': 'NH3',
         'CK': 'CK', 'CK-MB': 'CK-MB', 'Troponin-T': 'TnT', 'Troponin-I': 'TnI',

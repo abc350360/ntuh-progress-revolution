@@ -263,3 +263,17 @@ test('PACS 清單為準：做了沒報告的照 PACS 寫日期與名稱，被 PA
   const r = PNLab.process('', '', rows, reported, 1203, { pacsDone });
   assert.deepEqual(r.image.map((e) => `<${e.md}> ${e.title}`), ['<12/01> CT With/Without Contrast-Chest', '<12/03> Chest : AP View (Supine)']);
 });
+
+test('hide 寫「組名|欄位」只在那一組不帶：A gas 不帶 SO2、V gas 照帶 pH（使用者 2026-12-16）', () => {
+  const text = table('A gas', ['pH', 'PCO2', 'PO2', 'SO2'], ['7.41', '38', '92', '97']) + '\n' + table('V gas', ['pH', 'PCO2'], ['7.35', '45']);
+  const r = PNLab.process(text, '', [], [], 1117, { hide: ['A gas|SO2', 'A gas|pH'] });
+  const groups = PNLab.parse(r.lab);
+  assert.deepEqual(groups.find((g) => g.name === 'A gas')?.cols, ['PCO2', 'PO2']);
+  assert.deepEqual(groups.find((g) => g.name === 'V gas')?.cols, ['pH', 'PCO2']);
+});
+
+test('醫囑 FDP 歸 Coagulation、ACTH 與 Cortisol 歸 Adrenal 的 pending（使用者 2026-12-16）', () => {
+  const r = run(table('Hemogram', ['WBC'], ['8.1']), [order('FDP(STAT) (Specimen:BLO)'), order('Adrenocorticotropic hormone,ACTH (Specimen:BLO採檢時機:)'), order('Cortisol (Specimen:BLO採檢時機:)')]);
+  assert.match(r.lab, /#\. Coagulation[\s\S]*pending/);
+  assert.match(r.lab, /#\. Adrenal[\s\S]*pending/);
+});

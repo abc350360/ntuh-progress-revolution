@@ -102,7 +102,8 @@ const PNLab = (() => {
     [/Calcium|\bCa\b/, 'Renal & e-', ['Ca']], [/Phosph|^P(?=\s*(?:\(|$))/i, 'Renal & e-', ['P']], [/Magnesium|\bMg\b/, 'Renal & e-', ['Mg']],
     [/\bALT\b|GPT/i, 'Liver', ['ALT']], [/\bAST\b|GOT/i, 'Liver', ['AST']], [/Bilirubin[-,]?\s*(?:T\b|total)|T-Bil|\bBIL\.?\s*T\b/i, 'Liver', ['T-Bil']],
     [/Bilirubin[-,]?\s*(?:D\b|direct)|D-Bil|\bBIL\.?\s*D\b/i, 'Liver', ['D-Bil']], [/Total\s*Protein|^TP\b/i, 'Liver', ['TP']], [/Albumin/i, 'Liver', ['Alb']], [/\bALP\b|Alkaline/i, 'Liver', ['ALP']], [/GGT/i, 'Liver', ['GGT']],
-    [/\bPT\b|Prothrombin/i, 'Coagulation', ['PT', 'INR']], [/a\.?P\.?T\.?T|\bPTT\b/i, 'Coagulation', ['aPTT']],
+    [/\bPT\b|Prothrombin/i, 'Coagulation', ['PT', 'INR']], [/a\.?P\.?T\.?T|\bPTT\b/i, 'Coagulation', ['aPTT']], [/\bFDP\b|Fibrin(?:ogen)? degradation/i, 'Coagulation', ['FDP']],
+    [/\bACTH\b|Adrenocorticotropic/i, 'Adrenal', ['ACTH']], [/Cortisol/i, 'Adrenal', ['Cortisol']],
     [/NT-?pro/i, 'Cardiac', ['NT-proBNP']], [/CK-MB/i, 'Cardiac', ['CK-MB']], [/\bCK\b/, 'Cardiac', ['CK']], [/Troponin/i, 'Cardiac', ['TnT']],
     [/Amylase|\bAMY\b/i, 'Pancreas', ['AMY']], [/Lipase|\bLip\b/i, 'Pancreas', ['Lip']],
   ];
@@ -170,14 +171,16 @@ const PNLab = (() => {
     : /cvc|cvp|picc|catheter tip|Cath/i.test(s) ? 'Tip/C' : /wound|\bpus\b|W\/C/i.test(s) ? 'W/C' : /stool/i.test(s) ? 'Stool/C' : 'Cul');
 
   // labText：檢驗整理表格＋緊湊輸出；note：上一篇 note；orderRows：醫囑簽收（全部）；pacsAll：已出報告影像
-  // opts.hide：使用者在工作畫面隱藏的檢驗項目（欄位名稱），表格與 pending 都不帶（使用者 2026-11-22）
+  // opts.hide：使用者在工作畫面設成不帶的檢驗項目，表格與 pending 都不帶（使用者 2026-11-22）。
+  // 寫「欄位名稱」是每一組都不帶，寫「組名|欄位名稱」只在那一組不帶（A gas 的 SO2 這類，2026-12-16）
   function process(labText, note, orderRows, pacsAll, todayNum, opts) {
     const hidden = new Set((opts && opts.hide) || []);
     // opts.ledger：檢驗帳本（src/lab-ledger.js）。有給時，病原結果、pending、rejected、not collected 都以帳本為準，
     // 醫囑只剩影像在用；labText 應該只有 Lab 科室的檢體（病原科室的檢體在 his.js 先拿掉了）
     const L = opts && opts.ledger && Array.isArray(opts.ledger.patho) ? opts.ledger : null;
     const warn = [];
-    const dropCol = (c) => DROP_COLS.has(c) || hidden.has(c);
+    const isHidden = (c, grp) => hidden.has(c) || (grp != null && hidden.has(grp + '|' + c));
+    const dropCol = (c, grp) => DROP_COLS.has(c) || isHidden(c, grp);
     const pickDays = opts && Array.isArray(opts.days) ? new Set(opts.days) : null;
     // opts.also：{ MMDD: [項目名…] }。note 裡還寫著 pending、現在已經有結果的那幾項：那天、有這些欄位的表也一起帶（工作畫面的「補進 [Lab]」）
     const colKey = (c) => String(c).replace(/[^a-z0-9]/gi, '').toLowerCase();
@@ -261,7 +264,7 @@ const PNLab = (() => {
     // res：帳本給的狀態（pending／rejected／not collected）；醫囑推的（沒有帳本時）用 nc 判斷
     const addPend = (grp, day, md, cols0, name, res) => {
       // 對應的欄位全被隱藏時，這筆不列；沒有對應欄位的（Others、Urine）照列
-      const cols = cols0.filter((c) => !hidden.has(c));
+      const cols = cols0.filter((c) => !isHidden(c, grp));
       if (cols0.length && !cols.length) return null;
       if (!labPend.has(grp)) labPend.set(grp, new Map());
       const m = labPend.get(grp), k = day + '|' + (res || '');
@@ -433,7 +436,7 @@ const PNLab = (() => {
     for (const grp of labPend.keys()) if (!order.includes(grp)) order.push(grp);
     for (const name of order) {
       const g = groups.find((x) => x.name === name) || { name, cols: [], rows: [] };
-      g.cols = g.cols.filter((c) => !dropCol(c));
+      g.cols = g.cols.filter((c) => !dropCol(c, name));
       const allRows = tidyRows(g.rows.map((r) => ({ label: r.label, vals: Object.fromEntries(g.cols.map((c) => [c, r.vals[c] || EMPTY])) })));
       // opts.days：使用者在 Lab 表頭勾選要帶入的抽血日（MMDD 數字）；沒給就是上一篇 [Lab] 最後日期之後的全部
       const alsoHit = (d) => also.has(d) && g.cols.some((c) => also.get(d).some((n) => sameCol(c, n)));
@@ -451,7 +454,7 @@ const PNLab = (() => {
           for (const c0 of e.cols) {
             // Drug：醫囑寫「Tacrolimus, FK-506」，表格欄位可能叫別的名字，用同一種藥來對
             const c = name === 'Drug' ? (g.cols.find((x) => drugOf(x) === c0) || c0) : c0;
-            if (dropCol(c) || sameDay.some((r) => r.vals[c] && r.vals[c] !== EMPTY)) continue;
+            if (dropCol(c, name) || sameDay.some((r) => r.vals[c] && r.vals[c] !== EMPTY)) continue;
             if (!g.cols.includes(c)) g.cols.push(c);
             sameDay[sameDay.length - 1].vals[c] = e.res || 'pending';
           }
@@ -1135,11 +1138,12 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
     const TUMOR_MARKER = ['CgA', 'CEA', 'CA19-9', 'AFP', 'PSA', 'CA-125', 'CA15-3', 'SCC', 'NSE'];
     const SEROLOGY = ['HBsAg', 'Anti-HBs', 'Anti-HBc', 'Anti-HCV', 'HIV', 'VDRL']; // Anti-HBc：使用者 2026-12-15（ntuh-progress-revolution 的複本）
     const THYROID = ['TSH', 'Free T4', 'T4', 'T3'];
+    const ADRENAL = ['Cortisol', 'ACTH']; // 使用者 2026-12-16（ntuh-progress-revolution 的複本）
     const OTHERS = ['Glucose', 'HbA1c', 'LDH', 'AMY', 'Lip', 'VIT. B12', 'Folic Acid', 'LA'];
     // VBG 的 PO2 沒有臨床意義，只有 ABG 才看；LA 併進氣體分析一起呈現
     const VGAS_ORDER = ['pH', 'PCO2', 'HCO3', 'BE', 'LA'];
-    const AGAS_ORDER = ['pH', 'PCO2', 'PO2', 'HCO3', 'BE', 'SO2', 'FiO2', 'LA'];
-    const COAG = ['PT', 'INR', 'aPTT', 'PTT', 'D-dimer', 'Fibrinogen'];
+    const AGAS_ORDER = ['pH', 'PCO2', 'PO2', 'HCO3', 'BE', 'LA', 'SO2', 'FiO2']; // LA 接在 BE 下：使用者 2026-12-16（ntuh-progress-revolution 的複本）
+    const COAG = ['PT', 'INR', 'aPTT', 'PTT', 'D-dimer', 'FDP', 'Fibrinogen']; // FDP：使用者 2026-12-16（ntuh-progress-revolution 的複本）
     const STOOL_ORDER = ['WBC', 'RBC', 'OB'];
 
     // 只會出現在血氣報告的項目名（血液生化單不會有這些）
@@ -1190,6 +1194,7 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
         ['Lipid', LIPID, []],
         ['Tumor marker', TUMOR_MARKER, []],
         ['Thyroid', THYROID, []],
+        ['Adrenal', ADRENAL, []],
         ['Serology', SEROLOGY, []],
     ];
 
@@ -1252,6 +1257,9 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
         'NT-pro BNP': 'NT-proBNP', 'BNP': 'BNP',
         'PT': 'PT', 'PT INR': 'INR', 'PTT': 'PTT',
         'D-dimer': 'D-dimer', 'Fibrinogen': 'Fibrinogen',
+        'FDP': 'FDP', 'F.D.P.': 'FDP', 'FDP(STAT)': 'FDP',
+        // 腎上腺
+        'Cortisol DL': 'Cortisol', 'Cortisol': 'Cortisol', 'ACTH': 'ACTH',
         'aPTT': 'aPTT',
         'Ammonia N': 'NH3', 'Ammonia': 'NH3',
         'CK': 'CK', 'CK-MB': 'CK-MB', 'Troponin-T': 'TnT', 'Troponin-I': 'TnI',

@@ -16,6 +16,11 @@ const PNW_VIEW = (() => {
 <symbol id="i-insert" viewBox="0 0 16 16"><path d="M13 3v4.5a2 2 0 0 1-2 2H4M6.5 6.5 3.5 9.5l3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-rows" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
 <symbol id="i-list" viewBox="0 0 16 16"><path d="M2.5 3.5h4v9h-4zM9 4.5h4.5M9 8h4.5M9 11.5h4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-side" viewBox="0 0 16 16"><path d="M2.5 3h11v10h-11zM6.5 3v10M3.8 5.5h1.4M3.8 8h1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-tray" viewBox="0 0 16 16"><path d="M2.5 9.5h3l1 2h3l1-2h3M4 3.5h8l1.5 6v3.5h-11V9.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-zoom" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 10l3.5 3.5M5.2 7h3.6M7 5.2v3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-compact" viewBox="0 0 16 16"><path d="M2.5 8h11M8 2.5v3.5M6 4.3 8 6l2-1.7M8 13.5V10M6 11.7 8 10l2 1.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-fit" viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11zM8 5.5v5M6.3 7 8 5.5 9.7 7M6.3 9 8 10.5 9.7 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-reload" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-close" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5M2.5 3v10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -30,13 +35,13 @@ const PNW_VIEW = (() => {
     <div class="seg" role="group" aria-label="時間軸範圍"><button type="button" data-range="24">24h</button><button type="button" data-range="72" aria-pressed="true">3 天</button><button type="button" data-range="168">7 天</button><button type="button" data-range="custom" title="自己指定時間軸要看幾天">自訂</button></div>
     <label class="range-n" id="rangeBox" hidden><input type="number" id="rangeDays" min="1" max="60" step="1" value="14" aria-label="時間軸天數"> 天</label>
     <button class="bar-btn" type="button" id="btnVs" aria-pressed="true" title="生命徵象：展開或收合整個時間軸（收合時只留一行最新數值）">${icon('chev')}<span class="t">生命徵象</span></button>
-    <button class="bar-btn" type="button" id="btnScale" aria-pressed="true" title="放大：各列刻度依這段時間的數值放大，起伏看得清楚；關掉回到固定的臨床刻度（跨天、跨病人比較嚴重度用）">${icon('rows')}<span class="t">放大</span></button>
-    <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('rows')}<span class="t">精簡</span></button>
+    <button class="bar-btn" type="button" id="btnScale" aria-pressed="true" title="放大：各列刻度依這段時間的數值放大，起伏看得清楚；關掉回到固定的臨床刻度（跨天、跨病人比較嚴重度用）">${icon('zoom')}<span class="t">放大</span></button>
+    <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('compact')}<span class="t">精簡</span></button>
     <button class="bar-btn primary" type="button" id="btnFill" title="一鍵帶入：把 V/S、上一篇之後的新 Lab、影像、培養與病原檢驗、管路放進這篇 note 對應的地方。只填空的地方、只加不刪；V/S 那一段如果全是舊數值會換成新的。不會存檔。">${icon('insert')}帶入</button>
-    <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('rows')}<span class="t">展開</span></button>
-    <button class="bar-btn" type="button" id="btnTray" title="交班：把這位病人最新的 note 與目前資料收進交班匣，最後一次複製全部病人貼給 Codex">${icon('list')}<span class="t">交班</span><span class="cnt" id="trayN"></span></button>
+    <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('fit')}<span class="t">展開</span></button>
+    <button class="bar-btn" type="button" id="btnTray" title="交班：把這位病人最新的 note 與目前資料收進交班匣，最後一次複製全部病人貼給 Codex">${icon('tray')}<span class="t">交班</span><span class="cnt" id="trayN"></span></button>
     <span class="status" id="status" role="status" aria-live="polite"></span>
-    <button class="bar-btn" type="button" id="btnList" aria-pressed="false" title="清單：顯示或隱藏 HIS 左邊的 note 清單">${icon('list')}<span class="t">清單</span></button>
+    <button class="bar-btn" type="button" id="btnList" aria-pressed="false" title="清單：顯示或隱藏 HIS 左邊的 note 清單">${icon('side')}<span class="t">清單</span></button>
     <button class="bar-btn" type="button" id="btnReload" title="重抓：重新抓這位病人的資料">${icon('reload')}<span class="t">重抓</span></button>
     <button class="bar-btn" type="button" id="btnHide" title="收起：收起工作畫面，回到 HIS 原本的版面">${icon('close')}<span class="t">收起</span></button>
   </div>
@@ -75,14 +80,34 @@ const PNW_VIEW = (() => {
   function create(root, M, hooks) {
     const $ = (s) => root.querySelector(s);
     const $$ = (s) => [...root.querySelectorAll(s)];
-    const ui = { range: 72, compact: window.innerHeight < 820, abn: false, quiet: false, inDetail: false, dayHi: null, labEdit: false, pin: null, labDays: 10, labPage: 0, abxOld: false, labPick: null };
+    const ui = { range: 72, compact: window.innerHeight < 820, abn: false, quiet: false, inDetail: false, dayHi: null, pin: null, labDays: 14, labPage: 0, abxOld: false, labPick: null };
     // 個人設定記在這台電腦的瀏覽器（所有病人共用）：哪些區塊收合、Lab 不顯示哪些項目
     const pget = (k, d) => { try { const v = localStorage.getItem('pnw.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
     const pset = (k, v) => { try { localStorage.setItem('pnw.' + k, JSON.stringify(v)); } catch (e) { /* 只是記不住 */ } };
     const fold = Object.assign({ since: true, nursing: true, handoff: true }, pget('fold', {}));
     // 版面：時間軸高度（0＝預設，視窗高的 58%）、生命徵象收合、刻度放大、三欄的比例
     ui.tlH = +pget('tlH', 0) || 0; ui.vsFold = !!pget('vsFold', false); ui.scale = pget('tlScale', 'zoom'); ui.cols = pget('cols', null);
-    const labHide = new Set(pget('labHide', ['eGFR']));
+    // Lab 每個項目都顯示；勾選是「帶入 note」（使用者 2026-12-16：怕漏看，全部要看得到）。
+    // labOn 只存使用者改過的（'組|項目' 或舊版留下的 '項目'），沒改過的用預設：eGFR、DC 不帶；
+    // 血氣只帶 pH、PCO2、HCO3、BE、LA，A gas 再多 PO2
+    let labOv = pget('labOn', null);
+    if (!labOv || typeof labOv !== 'object') {
+      labOv = {};
+      const old = pget('labHide', null);
+      if (Array.isArray(old)) { old.forEach((k) => { labOv[k] = false; }); if (!old.includes('eGFR')) labOv.eGFR = true; }
+      pset('labOn', labOv);
+    }
+    const VGAS_ON = ['pH', 'PCO2', 'HCO3', 'BE', 'LA'];
+    const labDefOn = (g, k) => (k === 'eGFR' || g === 'DC' ? false : g === 'V gas' ? VGAS_ON.includes(k) : g === 'A gas' || g === 'Gas' ? VGAS_ON.includes(k) || k === 'PO2' : true);
+    const labOn = (g, k) => { const gk = g + '|' + k; return gk in labOv ? !!labOv[gk] : k in labOv ? !!labOv[k] : labDefOn(g, k); };
+    const setLabOn = (g, k, v) => { labOv[g + '|' + k] = !!v; pset('labOn', labOv); };
+    // 給 PNLab.process 的 hide：目前表格裡不帶的（'組|項目'），加上舊版的單項設定與 eGFR
+    const labOffKeys = () => {
+      const out = new Set(Object.entries(labOv).filter(([k, v]) => !v && !k.includes('|')).map(([k]) => k));
+      if (!('eGFR' in labOv)) out.add('eGFR');
+      for (const g of (LM && LM.groups) || []) for (const r of g.rows) if (!labOn(g.name, r.k)) out.add(g.name + '|' + r.k);
+      return [...out];
+    };
     const secOpen = (key, title, head, cls) => `<section class="sec ${cls || ''} ${fold[key] ? 'folded' : ''}" data-sec="${key}"><div class="sec-h"><button class="fold" type="button" data-fold="${key}" aria-expanded="${!fold[key]}" title="展開或收合「${esc(title)}」" aria-label="展開或收合「${esc(title)}」">${icon('chev')}</button><h2>${esc(title)}</h2>${head || ''}</div><div class="sec-b">`;
     const secClose = '</div></section>';
     const INS = [];
@@ -427,19 +452,20 @@ const PNW_VIEW = (() => {
         return '';
       };
       const dots = (pts, k, yv, val = (v) => v[k]) => pts.map((v) => { const sc = SEV[k](val(v)); return `<circle class="tl-dot s${sc}" cx="${f(x(v.t))}" cy="${f(yv(v))}" r="${[1.9, 2.8, 3.3, 4][sc]}"/>`; }).join('');
-      const sevCls = (k, val) => (p) => 's' + SEV[k](val(p));
-      // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
-      // 範圍左邊外面的點（為了線連續才畫）不標，不然標籤會被夾進範圍內、看起來像是範圍內的值
-      // 偏高的標在點上方，偏低的標在點右邊（點已經貼近列底）
-      const peaks = (row, pts, yv, dev, txt, cls, low, gap = 34) => {
+      // 每個點都標數值（使用者 2026-12-16：時間軸會拉到最大看）。異常的先放、同級的新的先放；
+      // 先試點的上方、再試下方，和已放的字重疊就不標，所以拉大時標得越多
+      const vals = (row, pts, yv, txt, sev) => {
         const placed = []; let out = '';
-        pts.filter((p) => p.t >= t0).map((p) => [p, dev(p)]).filter((o) => o[1] > 0).sort((a, b) => b[1] - a[1]).forEach(([p]) => {
-          // 左右都不要被切掉；夾完位置再檢查會不會跟已標的重疊
-          const tw = String(txt(p)).length * 6.2 + 4;
-          const lx = low ? Math.min(W - tw, Math.max(GUT + 2, x(p.t) + 6)) : Math.min(W - tw / 2, Math.max(GUT + tw / 2, x(p.t)));
-          if (placed.some((q) => Math.abs(q - lx) < gap)) return; placed.push(lx);
-          const yy = Math.max(row.y + 10, Math.min(row.y + row.h - 2, low ? yv(p) + 3.5 : yv(p) - 5));
-          out += `<text class="${typeof cls === 'function' ? cls(p) : cls} lab" x="${f(lx)}" y="${f(yy)}"${low ? '' : ' text-anchor="middle"'}>${txt(p)}</text>`;
+        pts.filter((p) => p.t >= t0 && p.t <= t1).map((p) => ({ p, sv: sev(p) })).sort((a, b) => b.sv - a.sv || b.p.t - a.p.t).forEach(({ p, sv }) => {
+          const str = String(txt(p)), tw = str.length * 6.1 + 2;
+          const cx = Math.min(W - tw / 2, Math.max(GUT + tw / 2, x(p.t))), py = yv(p);
+          for (const y0 of [py - 5, py + 13]) {
+            const yy = Math.max(row.y + 10, Math.min(row.y + row.h - 1, y0));
+            if (placed.some((q) => Math.abs(q.x - cx) < (q.w + tw) / 2 + 1 && Math.abs(q.y - yy) < 10)) continue;
+            placed.push({ x: cx, y: yy, w: tw });
+            out += `<text class="s${sv} lab" x="${f(cx)}" y="${f(yy)}" text-anchor="middle">${str}</text>`;
+            return;
+          }
         });
         return out;
       };
@@ -464,8 +490,7 @@ const PNW_VIEW = (() => {
         const yt = scale(Y.t, lo, hi, 13, 4);
         s += zones('temp', yt) + (38 > lo && 38 < hi ? `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` : '') + ticksFor(Y.t, yt, lo, hi, [38, 36]);
         s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't') + dots(pts, 'temp', (v) => yt(v.temp));
-        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp));
-        s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp), true);
+        s += vals(Y.t, pts, (v) => yt(v.temp), (v) => v.temp.toFixed(1), (v) => SEV.temp(v.temp));
       }
       if (Y.hr) {
         const pts = vit.filter((v) => v.hr != null);
@@ -473,8 +498,7 @@ const PNW_VIEW = (() => {
         const yh = scale(Y.hr, lo, hi, 8, 3);
         s += zones('hr', yh) + ticksFor(Y.hr, yh, lo, hi, [130, 90, 50]);
         s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '') + dots(pts, 'hr', (v) => yh(v.hr));
-        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, sevCls('hr', (v) => v.hr));
-        s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 51 - v.hr, (v) => v.hr, sevCls('hr', (v) => v.hr), true);
+        s += vals(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr, (v) => SEV.hr(v.hr));
       }
       if (Y.rr) {
         const pts = vit.filter((v) => v.rr != null);
@@ -482,8 +506,7 @@ const PNW_VIEW = (() => {
         const yr = scale(Y.rr, lo, hi, 4, 3);
         s += zones('rr', yr) + ticksFor(Y.rr, yr, lo, hi, [24, 8]);
         s += poly(pts.map((v) => [x(v.t), yr(v.rr)]), '') + dots(pts, 'rr', (v) => yr(v.rr));
-        s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => v.rr - 24, (v) => v.rr, sevCls('rr', (v) => v.rr));
-        s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => 9 - v.rr, (v) => v.rr, sevCls('rr', (v) => v.rr), true);
+        s += vals(Y.rr, pts, (v) => yr(v.rr), (v) => v.rr, (v) => SEV.rr(v.rr));
       }
       if (Y.bp) {
         // 收縮壓到舒張壓塗成一條帶子，上緣（收縮壓）是粗線、MAP 是虛線；MAP < 65 的點另外標紅
@@ -497,8 +520,8 @@ const PNW_VIEW = (() => {
         s += poly(pts.map((v) => [x(v.t), yb(mapOf(v))]), 'map') + poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
         s += dots(pts, 'sys', (v) => yb(v.sys));
         pts.forEach((v) => { const m = mapOf(v); if (m < 65) s += `<circle class="tl-dot s3" cx="${f(x(v.t))}" cy="${f(yb(m))}" r="3.3"/>`; });
-        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => v.sys - 160, (v) => v.sys, (v) => (v.sys >= 180 ? 'hi' : 'val'));
-        s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => Math.max(100.5 - v.sys, 65 - mapOf(v)), (v) => `${v.sys}/${v.dia}(${mapOf(v)})`, (v) => 's' + Math.max(SEV.sys(v.sys), mapOf(v) < 65 ? 3 : 0), true, 64);
+        // 血壓只標 SBP（使用者 2026-12-16）；MAP < 65 仍然把字標紅
+        s += vals(Y.bp, pts, (v) => yb(v.sys), (v) => v.sys, (v) => Math.max(SEV.sys(v.sys), v.sys >= 180 ? 2 : 0, mapOf(v) < 65 ? 3 : 0));
       }
       if (Y.sp) {
         const pts = vit.filter((v) => v.spo2 != null);
@@ -506,7 +529,7 @@ const PNW_VIEW = (() => {
         const ysp = scale(Y.sp, lo, hi, 4, 4);
         s += zones('spo2', ysp) + ticksFor(Y.sp, ysp, lo, hi, [94, 88]);
         s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '') + dots(pts, 'spo2', (v) => ysp(v.spo2));
-        s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 93.5 - v.spo2, (v) => v.spo2, sevCls('spo2', (v) => v.spo2), true);
+        s += vals(Y.sp, pts, (v) => ysp(v.spo2), (v) => v.spo2, (v) => SEV.spo2(v.spo2));
       }
       if (Y.o2) {
         // 上半：護理紀錄的實際給氧（相鄰同設定合併成一段，顏色越深代表支持越重；設定一變就畫直線、寫新設定，加支持是 ▲）
@@ -578,8 +601,7 @@ const PNW_VIEW = (() => {
         ticksFor(Y.glu, yg, lo, hi, [300, 180, 70]);
         s += poly(pts.map((g) => [x(g.t), yg(g.v)]), 'glu');
         s += pts.map((g) => { const sc = gluSev(g.v); return `<circle class="tl-dot s${sc}" cx="${f(x(g.t))}" cy="${f(yg(g.v))}" r="${[2.2, 2.8, 3.3, 4][sc]}"><title>${md(g.t)} ${hm(g.t)} 血糖 ${g.v}${g.tag ? ' (' + esc(g.tag) + ')' : ''}（${g.src}）</title></circle>`; }).join('');
-        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => g.v - 250, (g) => g.v, (g) => 's' + gluSev(g.v));
-        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => 70 - g.v, (g) => g.v, () => 's3', true);
+        s += vals(Y.glu, pts, (g) => yg(g.v), (g) => g.v, (g) => gluSev(g.v));
         // 胰島素：列頂端的小三角形＋劑量
         let lastIns = -99;
         insulinGiven().filter((r) => r.t >= t0 && r.t <= t1).forEach((r) => {
@@ -939,7 +961,7 @@ const PNW_VIEW = (() => {
     const COLW = 50, DELTAW = 46, INSW = 26;
     let LM = null;
     const fmtGroup = (g, idxs, model) => {
-      const rows = g.rows.filter((r) => !labHide.has(r.k) && idxs.some((i) => r.cells[i]));
+      const rows = g.rows.filter((r) => labOn(g.name, r.k) && idxs.some((i) => r.cells[i]));
       const dates = idxs.filter((i) => rows.some((r) => r.cells[i]));
       if (!rows.length || !dates.length) return '';
       const cw = rows.map((r) => Math.max(r.k.length, ...dates.map((i) => (r.cells[i] ? r.cells[i].v.length : 1))));
@@ -955,16 +977,15 @@ const PNW_VIEW = (() => {
       LM = labModel(fit);
       let h = secOpen('lab', 'Lab', `<span class="meta">${LM ? `近 ${ui.labDays} 天 · ${LM.total} 個抽血日 · 點項目看趨勢` : ''}</span><span class="sp"></span><button class="ib ib-text" type="button" id="btnLabMerge" title="把 note 裡 [Lab] 最後日期之後的新結果補進去">${icon('insert')}補進 [Lab]</button>`);
       h += stateNote('labs', '檢驗報告');
-      const dayBox = `<label class="range-n lab-n" title="Lab 表格要看最近幾天；預設 10 天">近 <input type="number" id="labDays" min="1" max="120" step="1" value="${ui.labDays}" aria-label="Lab 天數"> 天</label>`;
+      const dayBox = `<label class="range-n lab-n" title="Lab 表格要看最近幾天；預設 14 天">近 <input type="number" id="labDays" min="1" max="120" step="1" value="${ui.labDays}" aria-label="Lab 天數"> 天</label>`;
       if (!LM) { $('#col2').innerHTML = h + `<div class="lab-tools"><span class="meta"></span>${dayBox}</div>` + (M.loading.has('labs') || M.err.labs ? '' : `<p class="note">近 ${Math.max(14, ui.labDays)} 天沒有檢驗報告。</p>`) + secClose; return; }
       const n = LM.cols.length;
       if (!n) { $('#col2').innerHTML = h + `<div class="lab-tools"><span class="meta">這段時間沒有抽血</span>${dayBox}</div>` + (M.loading.has('labs') ? '' : `<p class="note">近 ${ui.labDays} 天沒有抽血結果，可以把天數調大。</p>`) + secClose; return; }
       const pager = LM.maxPage ? `<span class="pager"><button class="btn" type="button" data-labpage="1" ${ui.labPage >= LM.maxPage ? 'disabled' : ''} title="看更早的抽血日" aria-label="看更早的抽血日">‹</button><button class="btn" type="button" data-labpage="-1" ${ui.labPage <= 0 ? 'disabled' : ''} title="看較新的抽血日" aria-label="看較新的抽血日">›</button></span>` : '';
-      const nOff = LM.groups.reduce((a, g) => a + g.rows.filter((r) => labHide.has(r.k)).length, 0);
+      const nOff = LM.groups.reduce((a, g) => a + g.rows.filter((r) => !labOn(g.name, r.k)).length, 0);
       const picked = ui.labPick ? [...ui.labPick].sort((a, b) => mdNum(a) - mdNum(b)) : null;
       const pickNote = picked ? `帶入：${picked.length ? esc(picked.join('、')) : '沒有勾選'} <button class="linkbtn" type="button" id="btnPickReset" title="回到預設：上一篇之後的新日期">還原</button>` : '';
-      h += `<div class="lab-tools"><span class="meta">${pickNote || (LM.maxPage ? `顯示 ${LM.cols[0].d}–${LM.cols[n - 1].d}（共 ${LM.total} 個抽血日）` : LM.newIdx.length ? '上一篇之後的新日期：' + LM.newIdx.map((i) => LM.cols[i].d).join('、') : '上一篇之後沒有新的抽血日')}</span>${pager}${dayBox}<button class="btn" type="button" id="btnAbn" aria-pressed="${ui.abn}">只看異常</button><button class="btn" type="button" id="btnLabEdit" aria-pressed="${ui.labEdit}" title="選擇要顯示哪些檢驗項目">${ui.labEdit ? '完成' : `項目${nOff ? `（隱藏 ${nOff}）` : ''}`}</button></div>`;
-      if (ui.labEdit) h += '<p class="note">取消勾選的項目不顯示，插入時也不會帶入。設定記在這台電腦的瀏覽器，所有病人共用。</p>';
+      h += `<div class="lab-tools"><span class="meta">${pickNote || (LM.maxPage ? `顯示 ${LM.cols[0].d}–${LM.cols[n - 1].d}（共 ${LM.total} 個抽血日）` : LM.newIdx.length ? '上一篇之後的新日期：' + LM.newIdx.map((i) => LM.cols[i].d).join('、') : '上一篇之後沒有新的抽血日')}</span>${pager}${dayBox}<button class="btn" type="button" id="btnAbn" aria-pressed="${ui.abn}">只看異常</button>${nOff ? `<span class="meta" title="左邊沒勾的項目照樣顯示，只是插入、補進 [Lab]、帶入時不帶">不帶 ${nOff} 項</span>` : ''}</div>`;
       h += `<table class="lab"><colgroup><col>${LM.cols.map(() => `<col style="width:${COLW}px">`).join('')}<col style="width:${DELTAW}px"><col style="width:${INSW}px"></colgroup>`;
       const hc = (i) => (LM.newIdx.includes(i) ? 'since' : '');
       h += `<thead><tr><th>項目</th>${LM.cols.map((c, i) => `<th class="${hc(i)}" data-day="${c.ms}">${c.d}</th>`).join('')}<th>Δ</th><th></th></tr>`;
@@ -974,13 +995,11 @@ const PNW_VIEW = (() => {
       h += `<tr class="pickrow"><th title="勾選要帶入 note 的抽血日；沒改過時是上一篇之後的新日期">帶入</th>${LM.cols.map((c, i) => `<th class="${hc(i)}"><input type="checkbox" data-pick="${esc(c.d)}" ${pk.includes(i) ? 'checked' : ''} aria-label="帶入 ${esc(c.d)}"></th>`).join('')}<th></th><th></th></tr></thead><tbody>`;
       LM.groups.forEach((g, gi) => {
         const idxs = ui.labPick ? pk : LM.newIdx.length ? LM.newIdx : [n - 1];
-        const shown = g.rows.filter((r) => !labHide.has(r.k));
-        if (!shown.length && !ui.labEdit) return;
+        const shown = g.rows.filter((r) => labOn(g.name, r.k));
         const hasNew = shown.some((r) => idxs.some((i) => r.cells[i]));
-        h += `<tr class="g" data-g="${gi}"><td colspan="${n + 2}">${esc(g.name)}${ui.labEdit ? ` <button class="linkbtn" type="button" data-labg="${gi}">${shown.length ? '整組隱藏' : '整組顯示'}</button>` : ''}</td><td>${hasNew ? insBtn(() => fmtGroup(g, idxs), `${g.name} ${idxs.map((i) => LM.cols[i].d).join('、')}`) : ''}</td></tr>`;
+        h += `<tr class="g" data-g="${gi}"><td colspan="${n + 2}"><input type="checkbox" class="labck" data-labg="${gi}" ${shown.length ? 'checked' : ''} aria-label="${esc(g.name)} 整組帶入" title="整組帶入／不帶">${esc(g.name)}</td><td>${hasNew ? insBtn(() => fmtGroup(g, idxs), `${g.name} ${idxs.map((i) => LM.cols[i].d).join('、')}`) : ''}</td></tr>`;
         g.rows.forEach((r, ri) => {
-          const off = labHide.has(r.k);
-          if (off && !ui.labEdit) return;
+          const off = !labOn(g.name, r.k);
           const have = r.cells.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
           const li = have[have.length - 1];
           const nums = r.all.map((p) => parseFloat(String(p.v).replace(/^[<>≦≧=]+/, ''))).filter(fin);
@@ -996,7 +1015,7 @@ const PNW_VIEW = (() => {
             return `<td class="v ${hc(i)} ${i === n - 1 ? 'last' : ''}" data-day="${LM.cols[i].ms}" title="${esc(c.all.join('\n'))}"><span class="c ${cl}">${esc(c.v)}</span>${c.more ? `<sup>+${c.more}</sup>` : ''}</td>`;
           }).join('');
           const one = li != null ? `${r.k} ${r.cells[li].v}${r.unit && r.unit !== '*' ? ' ' + r.unit : ''} (${LM.cols[li].d})` : r.k;
-          h += `<tr data-g="${gi}" data-r="${ri}" class="${abn ? 'abn' : ''} ${ui.abn && !abn && !ui.labEdit ? 'hide' : ''} ${off ? 'off' : ''}"><td>${ui.labEdit ? `<input type="checkbox" class="labck" data-labk="${esc(r.k)}" ${off ? '' : 'checked'} aria-label="顯示 ${esc(r.k)}">` : ''}<button class="k" type="button" aria-expanded="false" title="${r.ref ? '參考值 ' + esc(r.ref) : '頁面沒有提供參考值'}" ${nums.length < 2 ? 'data-flat="1"' : ''}>${esc(r.k)}<small>${esc(r.unit === '*' ? '' : r.unit)}</small></button></td>${cells}<td>${delta}</td><td>${insBtn(one, one)}</td></tr>`;
+          h += `<tr data-g="${gi}" data-r="${ri}" class="${abn ? 'abn' : ''} ${ui.abn && !abn ? 'hide' : ''} ${off ? 'off' : ''}"><td><input type="checkbox" class="labck" data-labk="${esc(r.k)}" ${off ? '' : 'checked'} aria-label="${esc(r.k)} 帶入" title="勾選的才帶進 note"><button class="k" type="button" aria-expanded="false" title="${r.ref ? '參考值 ' + esc(r.ref) : '頁面沒有提供參考值'}" ${nums.length < 2 ? 'data-flat="1"' : ''}>${esc(r.k)}<small>${esc(r.unit === '*' ? '' : r.unit)}</small></button></td>${cells}<td>${delta}</td><td>${insBtn(one, one)}</td></tr>`;
         });
       });
       h += '</tbody></table>' + secClose;
@@ -1260,13 +1279,6 @@ const PNW_VIEW = (() => {
         return;
       }
       if (t.closest('#btnAbn')) { ui.abn = !ui.abn; renderCol2(); return; }
-      if (t.closest('#btnLabEdit')) { ui.labEdit = !ui.labEdit; renderCol2(); return; }
-      const lg = t.closest('[data-labg]');
-      if (lg) {
-        const g = LM.groups[+lg.dataset.labg]; const anyShown = g.rows.some((r) => !labHide.has(r.k));
-        g.rows.forEach((r) => (anyShown ? labHide.add(r.k) : labHide.delete(r.k)));
-        pset('labHide', [...labHide]); renderCol2(); return;
-      }
       if (t.closest('#btnQuiet')) { ui.quiet = !ui.quiet; renderCol3(); return; }
       if (t.closest('#btnInDetail')) { ui.inDetail = !ui.inDetail; renderCol1(); return; }
       if (t.closest('#btnReload')) { hooks.reload(); return; }
@@ -1295,7 +1307,7 @@ const PNW_VIEW = (() => {
     dock.addEventListener('change', (e) => {
       if (e.target.id === 'rangeDays') { applyRangeDays(); return; }
       if (e.target.id === 'labDays') {
-        const d = Math.max(1, Math.min(120, Math.round(+e.target.value || 10)));
+        const d = Math.max(1, Math.min(120, Math.round(+e.target.value || 14)));
         ui.labDays = d; ui.labPage = 0;
         if (hooks.needLabs) hooks.needLabs(d);
         renderCol2(); return;
@@ -1309,9 +1321,14 @@ const PNW_VIEW = (() => {
       }
       const ck = e.target.closest && e.target.closest('.labck');
       if (!ck) return;
-      if (ck.checked) labHide.delete(ck.dataset.labk); else labHide.add(ck.dataset.labk);
-      pset('labHide', [...labHide]);
-      ck.closest('tr').classList.toggle('off', !ck.checked);
+      if (ck.dataset.labg != null) {
+        const g = LM.groups[+ck.dataset.labg];
+        g.rows.forEach((r) => { labOv[g.name + '|' + r.k] = ck.checked; }); pset('labOn', labOv);
+        renderCol2(); return;
+      }
+      const tr = ck.closest('tr'), g = LM.groups[+tr.dataset.g];
+      setLabOn(g.name, ck.dataset.labk, ck.checked);
+      renderCol2();
     });
     $('#btnCompact').setAttribute('aria-pressed', String(ui.compact));
     function syncBar() {
@@ -1485,7 +1502,7 @@ const PNW_VIEW = (() => {
       box.innerHTML = `<b>${esc(model.title)}</b>${btns}${model.hint ? `<span class="hint">${esc(model.hint)}</span>` : ''}`;
       box.hidden = false;
     }
-    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, o2Text: o2Out, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: () => [...labHide], labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
+    return { debug, render, say, showCtx, abxItems, medItems, ioText, setFit: (v) => $('#btnFit').setAttribute('aria-pressed', String(v)), setTrayN: (n) => { $('#trayN').textContent = n ? String(n) : ''; }, drawTimeline, labNewText, vsText: vsOut, o2Text: o2Out, tubesText: tubesOut, labText: () => (M.labs && M.labs.summary ? M.labs.summary.text : ''), labHidden: labOffKeys, labPicked: () => (ui.labPick ? [...ui.labPick].map(mdNum) : null), setHidden: (v) => { dock.hidden = v; $('#btnReopen').hidden = !v; }, setListPressed: (v) => $('#btnList').setAttribute('aria-pressed', String(v)) };
   }
   return { create, SHELL };
 })();

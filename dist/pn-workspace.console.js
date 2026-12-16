@@ -3842,14 +3842,24 @@ const PNW_HIS = (() => {
       return out.filter((e) => e.items.length).sort((a, b) => b.t - a.t);
     }
 
-    /* ---------- 用藥：今日現行處方＋PRN 實際給藥 ---------- */
+    /* ---------- 用藥：今日現行處方＋PRN 實際給藥＋每一筆給藥紀錄 ---------- */
     const realTs = (v0) => { const v = tsOf(v0); return Number.isFinite(v) && v > 946684800000 ? v : null; };
+    // 給藥紀錄 Disposition 的代碼（0 是已給；和 ntuh-progress-writer 的 batch.js 同一份）
+    const MAR_REASONS = ['', '拒絕', '檢查或手術', '暫停', '不適用', 'NPO', '外出自服', '缺藥', '睡覺', '提早給藥', '點滴續用', '其他藥品輸注中', '病人/照顧者表示已服藥', '病人/照顧者表示未服藥且已提醒服用'];
+    // 2026-12-16 在 HIS 看過的格式（AsynchronousProcessHandler.ashx 的 XML）：
+    //   ActiveDrugs > Pattern：24 個字元，第 h 個是 1 表示 h 點有排給藥（PRN、AS ORDER 是空的；有時比 24 短，後面補 0）
+    //   ActiveDrugs > MAR > DrugGivenList：每種藥每天 24 格（每小時一格），IDSE 是 0 的是空格；
+    //     有簽的那格：Hour＝排定的時段、ConfirmGiveDrugTime＝實際簽的時間、Disposition＝0 已給／其他是未給的原因（MAR_REASONS）
+    //   自備藥：GenericName 是「自備藥」（藥師沒有核對，VerifyStatus 是空的）
+    // recs：每一筆有簽的給藥紀錄 { id, day, ms（排定時段）, at（實際簽的時間）, given, reason, dose, remark }
+    // sched：每種藥每天排定的時段 { id, day, hours }
     async function mar(fromMs) {
       const g = (el, k) => el.querySelector(':scope > ' + k)?.textContent?.trim() || '';
       const days = [];
       const first = Math.max(dayStart(fromMs || (+new Date())), dayStart((+new Date())) - 4 * DAY);
       for (let d = new Date(first); d.getTime() <= now.getTime(); d.setDate(d.getDate() + 1)) days.push(new Date(d));
-      const given = []; let today = [];
+      const given = [], recs = [], sched = []; let today = [];
+      const hoursOf = (p) => (/^[01]+$/.test(p) ? [...p.padEnd(24, '0').slice(0, 24)].map((c, h) => (c === '1' ? h : -1)).filter((h) => h >= 0) : []);
       for (const d of days) {
         const qs = new URLSearchParams({ Mode: 'Query', AccountIDSE: P.acct, Personid: P.personId, Year: String(d.getFullYear()), Month: two(d.getMonth() + 1), Day: two(d.getDate()) });
         const res = await fetch(`${base}Ward/AsynchronousProcessHandler.ashx?${qs}`, opt);
@@ -3863,20 +3873,28 @@ const PNW_HIS = (() => {
             dose: (g(el, 'DoseAndUnit') || g(el, 'OrderDose') + ' ' + g(el, 'DoseUnit')).replace(/<[^>]*>[\s\S]*$/, '').trim(), route: g(el, 'RouteCode'), freq: g(el, 'RepeatPatternCode'),
             start: realTs(g(el, 'StartDateTime')) || realTs(g(el, 'StartDateTimeShowHH').replace(/(\d{4}\/\d{2}\/\d{2})\s+(\d{1,2})$/, '$1 $2:00')), end: realTs(g(el, 'EndDateTime')), special: g(el, 'SpecialOrder').replace(/^特殊醫囑:\s*/, ''),
             atc: [...el.querySelectorAll(':scope > DrugATCCodes > string')].map((s) => s.textContent.trim()).filter(Boolean),
-          }));
+          })).map((x) => ({ ...x, self: x.generic === '自備藥' || /^\s*\[自備藥\]/.test(x.name) }));
         }
+        const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
         for (const el of drugs) {
-          const freq = g(el, 'RepeatPatternCode');
-          if (!/PRN|STAT|^ST$|ONCE/i.test(freq)) continue;
+          const freq = g(el, 'RepeatPatternCode'), id = g(el, 'PhrOrderIdse');
+          const hours = hoursOf(g(el, 'Pattern'));
+          if (hours.length && g(el, 'OrderStatus') !== 'D') sched.push({ id, day, hours });
           for (const r of el.querySelectorAll('MAR > DrugGivenList')) {
-            if (g(r, 'IDSE') === '0' || g(r, 'Disposition') !== '0') continue;
-            given.push({ ms: new Date(d.getFullYear(), d.getMonth(), d.getDate(), +g(r, 'Hour') || 0, +g(r, 'Minute') || 0).getTime(), id: g(el, 'PhrOrderIdse'), name: g(el, 'TradeEngNameComplex') || g(el, 'TradeEngName'), dose: (g(r, 'OrderDoseUsed') || g(el, 'OrderDose')) + g(el, 'DoseUnit'), freq, route: g(el, 'RouteCode') });
+            const disp = g(r, 'Disposition');
+            if (g(r, 'IDSE') === '0' || disp === 'Deleted') continue;
+            const ms = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +g(r, 'Hour') || 0, +g(r, 'Minute') || 0).getTime();
+            const at = realTs(g(r, 'ConfirmGiveDrugTime'));
+            const dose = (g(r, 'OrderDoseUsed') || g(el, 'OrderDose')) + g(el, 'DoseUnit');
+            recs.push({ id, day, ms, at, given: disp === '0', reason: disp === '0' ? '' : (MAR_REASONS[+disp] || disp || '?'), dose, remark: g(r, 'Remark') });
+            if (disp !== '0' || !/PRN|STAT|^ST$|ONCE/i.test(freq)) continue;
+            given.push({ ms: at || ms, id, name: g(el, 'TradeEngNameComplex') || g(el, 'TradeEngName'), dose, freq, route: g(el, 'RouteCode') });
           }
         }
       }
       const seen = new Set();
       today = today.filter((x) => { const k = `${x.name}|${x.dose}|${x.freq}|${x.route}`; if (seen.has(k)) return false; seen.add(k); return true; });
-      return { today, given: given.sort((a, b) => a.ms - b.ms) };
+      return { today, given: given.sort((a, b) => a.ms - b.ms), recs: recs.sort((a, b) => a.ms - b.ms), sched, from: first };
     }
 
     /* ---------- 抗生素日程（藥歷，近 31 天） ---------- */
@@ -4124,15 +4142,37 @@ const PNW_HIS = (() => {
     // 生命徵象與管路的查詢都不帶病人識別（伺服器回「最後載入那一頁的病人」）。同一個瀏覽器開了兩位病人的分頁時，
     // 兩邊的「載入頁面→查詢」不能交錯，所以用跨分頁的 Web Lock 包起來（瀏覽器不支援就只剩同頁排隊）
     const patientLock = (fn) => (navigator.locks && navigator.locks.request ? navigator.locks.request('pnw-nursing-session', fn) : fn());
+    // 生命徵象頁的其他欄位（2026-12-16 在 HIS 看過，畫面上的欄名＝Kind@Group）：
+    //   昏迷指數 Coma@ComaIndex：「E@~sub~@4@~/sub~@M@~sub~@6@~/sub~@V@~sub~@T@~/sub~@」＝E4M6VT
+    //   排便次數 VitalSign@StoolFrequencyYesterday：早上記「昨天」解了幾次，數字
+    //   血糖 PatCondition@BloodSugar：「266(STAT)」，括號是時機（AC、PC、HS、STAT…）
+    //   小便量 PatCondition@Urine：看過的病人都沒有紀錄，格式未確認，先取第一個數字
+    // 這幾項是附加的：查不到（欄位不存在、格式不符）就略過，不影響 TPR 與血壓
+    async function extraGroups(query, span) {
+      const out = { gcs: [], stool: [], glu: [], urine: [], ok: [] };
+      const tryQ = async (group, kind) => { try { const r = await query(group, span, kind); out.ok.push(group); return r; } catch (e) { return []; } };
+      for (const r of await tryQ('ComaIndex', 'Coma')) {
+        const v = r.v.replace(/@~\/?sub~@/g, '').replace(/\s+/g, '');
+        const m = v.match(/E(\d)/i), mm = v.match(/M(\d)/i), vv = v.match(/V(\d|T|E|A)/i);
+        if (!m && !mm && !vv) continue;
+        const e = m ? +m[1] : null, mo = mm ? +mm[1] : null, ve = vv ? vv[1].toUpperCase() : null;
+        const sum = e != null && mo != null && /^\d$/.test(ve || '') ? e + mo + +ve : null;
+        out.gcs.push({ t: r.ms, e, v: ve, m: mo, sum, txt: `E${e ?? '?'}V${ve ?? '?'}M${mo ?? '?'}` });
+      }
+      for (const r of await tryQ('StoolFrequencyYesterday', 'VitalSign')) { const m = r.v.match(/\d+/); if (m) out.stool.push({ t: r.ms, n: +m[0], day: dayStart(r.ms) - DAY }); }
+      for (const r of await tryQ('BloodSugar', 'PatCondition')) { const m = r.v.match(/^\s*(\d+(?:\.\d+)?)\s*(?:\(([^)]*)\))?/); if (m) out.glu.push({ t: r.ms, v: +m[1], tag: (m[2] || '').trim() }); else if (/HI|LO/i.test(r.v)) out.glu.push({ t: r.ms, v: /HI/i.test(r.v) ? 600 : 20, tag: r.v.trim().slice(0, 12), raw: true }); }
+      for (const r of await tryQ('Urine', 'PatCondition')) { const m = r.v.match(/\d+(?:\.\d+)?/); out.urine.push({ t: r.ms, v: m ? +m[0] : null, raw: r.v.slice(0, 30) }); }
+      return out;
+    }
     const tpr = (days) => serial(() => patientLock(async () => {
       const span = Math.max(7, Math.min(60, Math.round(days || 7)));
       const tprUrl = `${base}Nursing/VitalSign_TPR.aspx?session=${encodeURIComponent(P.SESSION)}&AccountIDSE=${encodeURIComponent(P.acct)}`;
       const rangeStr = (d, hms) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}-${hms}`;
-      const query = async (group, daysBack) => {
+      const query = async (group, daysBack, kind = 'VitalSign') => {
         const n = new Date(); const from = new Date(n); from.setDate(from.getDate() - daysBack);
         const start = rangeStr(from, '00:00:00'), end = rangeStr(n, '23:59:59');
         const cur = `${n.getFullYear()}/${n.getMonth() + 1}/${n.getDate()} ${n.getHours()}:${n.getMinutes()}:${n.getSeconds()}`;
-        const qs = `check=${encodeURIComponent(n.toString())}&SerialNo=undefined&RecordAreaID=${encodeURIComponent(`VitalSign_${group}_${start}_${end}`)}&Kind=VitalSign&Group=${group}`
+        const qs = `check=${encodeURIComponent(n.toString())}&SerialNo=undefined&RecordAreaID=${encodeURIComponent(`${kind}_${group}_${start}_${end}`)}&Kind=${kind}&Group=${group}`
           + `&StartDateTime=${encodeURIComponent(start)}&EndDateTime=${encodeURIComponent(end)}&CurrentDateTime=${encodeURIComponent(cur)}&Type=init`;
         const res = await fetch(`${base}Nursing/VitalSign_getPopupWindowData.aspx?${qs}`, opt);
         if (!res.ok) throw new Error('生命徵象 HTTP ' + res.status);
@@ -4200,7 +4240,7 @@ const PNW_HIS = (() => {
         // 段內沿用：前面沒查到的，用這段裡第一個查到的設備
         for (const r of runs) { let d = (r.find((x) => x.dev) || {}).dev || ''; for (const x of r) { if (x.dev) d = x.dev; if (d) x.o.o2dev = d; } }
         const weights = (await query('PhysicalWeight', Math.max(14, span))).map((r) => ({ ms: r.ms, kg: parseFloat(r.v) })).filter((r) => r.kg > 0);
-        return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights };
+        return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights, extra: await extraGroups(query, span) };
       };
       try { return await collect(); } catch (e) { if (!/未鎖定病人/.test(String(e && e.message))) throw e; }
       // 這個登入階段還沒開過生命徵象頁時，上面的查詢會回「並未將物件參考…」。
@@ -4249,7 +4289,7 @@ const PNW_HIS = (() => {
 })();
 if (typeof window !== 'undefined') window.PNW_HIS = PNW_HIS;
 
-const PNW_CSS = ":host {\n  all: initial;\n  --shell: #0f3540; --shell-2: #1a4855; --shell-line: #2c5b68; --on-shell: #eef5f6; --on-shell-dim: #b3cbd0;\n  --ground: #e6ecec; --panel: #ffffff; --head: #f1f5f5; --line: #cfd9da; --line-soft: #e4eaeb;\n  --ink: #12282e; --ink-2: #41585f; --ink-3: #5a7078;\n  --accent: #0b6676; --accent-ink: #084c58; --accent-bg: #dceef1; --since: #eaf5f6;\n  --hi: #ad1f2d; --hi-bg: #fde6e8; --lo: #1a59a0; --lo-bg: #e1edfa;\n  --ok: #1c6f37; --ok-bg: #dff2e3; --warn: #7d5200; --warn-bg: #fbecc8; --mute-bg: #e9eeee;\n  --ui: \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"PingFang TC\", system-ui, sans-serif;\n  --ease: cubic-bezier(.16, 1, .3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\n* { scrollbar-width: thin; scrollbar-color: #b4c3c6 transparent; }\n::selection { background: #b9dfe6; color: var(--ink); }\nbutton, select { font: inherit; color: inherit; cursor: pointer; }\n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }\nh2, p, ul { margin: 0; padding: 0; }\nul { list-style: none; }\n.ic { width: 16px; height: 16px; flex: none; }\n\n.dock {\n  position: fixed; top: 0; right: 0; bottom: 0; width: var(--dock-w, 1220px); z-index: 2147483000;\n  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr);\n  background: var(--ground); color: var(--ink); border-left: 1px solid #7f979c;\n  font: 13px/1.45 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-align: left;\n}\n.dock[hidden] { display: none; }\n.reopen {\n  position: fixed; right: 0; top: 40%; z-index: 2147483000; writing-mode: vertical-rl;\n  padding: 10px 5px; border: 0; border-radius: 6px 0 0 6px; background: var(--shell); color: var(--on-shell); font: 600 13px var(--ui); letter-spacing: .1em;\n}\n.reopen[hidden] { display: none; }\n\n/* 工具列 */\n.bar { display: flex; align-items: center; gap: 10px; height: 38px; min-width: 0; padding: 0 8px 0 12px; background: var(--shell); color: var(--on-shell); white-space: nowrap; }\n.bar > * { flex: none; }\n.bar :focus-visible { outline-color: #9fe0ea; }\n.bar b { font-size: 14px; font-weight: 650; }\n.bar .dim { color: var(--on-shell-dim); font-size: 12px; }\n.bar .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--on-shell-dim); font-size: 12.5px; }\n.bar .status.done { color: #c9f1c9; font-weight: 600; }\n.bar .status.warn { color: #ffd98a; font-weight: 600; }\n.bar select { height: 26px; max-width: 210px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font-size: 12.5px; padding: 0 4px; }\n.seg { display: flex; border: 1px solid var(--shell-line); border-radius: 5px; overflow: hidden; }\n.seg button { border: 0; background: none; color: var(--on-shell-dim); padding: 3px 9px; font-size: 12.5px; }\n.seg button + button { border-left: 1px solid var(--shell-line); }\n.seg button:hover { color: var(--on-shell); background: var(--shell-2); }\n.seg button[aria-pressed=\"true\"] { background: var(--on-shell); color: var(--shell); font-weight: 600; }\n.bar-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--shell-line); border-radius: 5px; background: none; color: var(--on-shell); font-size: 12.5px; }\n.bar-btn:hover { background: var(--shell-2); }\n.bar-btn[aria-pressed=\"true\"] { background: var(--shell-2); border-color: #5d8d99; }\n\n/* 時間軸 */\n.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }\n.tl-legend { background: var(--head); border-right: 1px solid var(--line); }\n.tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }\n.tl-leg:first-child { border-top: 0; }\n.tl-leg .n { width: 38px; color: var(--ink-2); font-size: 12px; flex: none; }\n.tl-leg .v { font-size: 14px; font-weight: 650; }\n.tl-leg .v.hi { color: var(--hi); }\n.tl-leg .v.lo { color: var(--lo); }\n.tl-leg .s { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.abx { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding-top: 2px; }\n.tl-leg.abx div { display: flex; gap: 8px; height: 17px; align-items: center; font-size: 12px; overflow: hidden; }\n.tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }\n.tl-leg .ib { margin-left: auto; }\n.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }\n.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }\n.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .v small { font-size: 12px; font-weight: 600; }\n/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */\n.tl-leg .v.sv1 { color: #8a6200; }\n.tl-leg .v.sv2 { color: #b34a00; }\n.tl-leg .v.sv3 { color: var(--hi); }\n.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }\n.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }\n.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }\n.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }\n.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }\n.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }\n.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }\n.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }\n.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }\n.tl-plot { position: relative; min-width: 0; }\n#tlSvg { display: block; width: 100%; }\n#tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }\n.tl-since { fill: var(--since); }\n.tl-sep { stroke: var(--line-soft); }\n.tl-day { stroke: var(--line); }\n.tl-tick { stroke: var(--line-soft); }\n.tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }\n.tl-z.z1 { fill: #f2c94c; opacity: .2; }\n.tl-z.z2 { fill: #f2994a; opacity: .22; }\n.tl-z.z3 { fill: #eb5757; opacity: .18; }\n.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }\n.tl-bprib { fill: #6f8f98; opacity: .22; }\n.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }\n.tl-news.n0 { fill: #dfe7e8; }\n.tl-news.n1 { fill: #f7d774; }\n.tl-news.n2 { fill: #f08a3c; }\n.tl-news.n3 { fill: #c4232f; }\n#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }\n#tlSvg text.news.n2 { fill: #3a1600; }\n#tlSvg text.news.n3 { fill: #fff; }\n.tl-o2.o0 { fill: #c9d4d6; }\n.tl-o2.o1 { fill: #cfe6ee; }\n.tl-o2.o2 { fill: #9fd0df; }\n.tl-o2.o3 { fill: #f6b37a; }\n.tl-o2.o4 { fill: #e0606b; }\n.tl-o2.ox { fill: #e3e3e3; }\n.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }\n.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }\n.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }\n.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }\n.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }\n.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }\n#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }\n#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }\n#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }\n.tl-gut { fill: var(--head); }\n#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }\n#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }\n#tlSvg text.lo { fill: var(--lo); font-weight: 650; }\n.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }\n.tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }\n.tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }\n.tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }\n.tl-dot.t { stroke: #7a4a16; }\n.tl-dot.hi { fill: var(--hi); stroke: var(--hi); }\n.tl-dot.lo { fill: var(--lo); stroke: var(--lo); }\n.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }\n.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }\n.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }\n.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }\n.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }\n#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }\n#tlSvg text.s2 { fill: #a54100; font-weight: 700; }\n#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }\n.tl-in { fill: #7fb9c4; }\n.tl-out { fill: #53666d; }\n#tlSvg text.net { fill: var(--ink); font-weight: 600; }\n#tlSvg text.net.neg { fill: var(--lo); }\n#tlSvg text.val { fill: var(--ink); }\n#tlSvg text.hi { fill: var(--hi); font-weight: 650; }\n.tl-abx { fill: var(--accent); }\n.tl-abx.ended { fill: #9aaeb3; }\n.tl-abx.alt { fill: #5b4a9c; }\n#tlSvg text.abx { fill: #fff; font-weight: 600; }\n.tl-cx { cursor: pointer; }\n.tl-cx path { stroke-width: 1.4; }\n.tl-cx.grown path { fill: var(--hi); stroke: var(--hi); }\n.tl-cx.pending path { fill: var(--warn-bg); stroke: var(--warn); }\n.tl-cx.ng path { fill: var(--mute-bg); stroke: var(--ink-3); }\n#tlSvg tspan.grown { fill: var(--hi); font-weight: 650; }\n#tlSvg tspan.pending { fill: var(--warn); font-weight: 600; }\n#tlSvg tspan.ng { fill: var(--ink-3); }\n#tlSvg text.since { fill: var(--accent-ink); font-weight: 600; }\n.tl-cross { stroke: var(--ink); stroke-width: 1; opacity: .55; pointer-events: none; }\n.tl-dayhi { fill: var(--accent); opacity: .12; pointer-events: none; }\n.tl-read { position: absolute; top: 6px; z-index: 5; pointer-events: none; min-width: 168px; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: #f0f6f7; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px -4px rgba(9, 32, 38, .45); }\n.tl-read[hidden] { display: none; }\n.tl-read b { font-weight: 600; }\n.tl-read .k { color: #a9c2c7; display: inline-block; width: 42px; }\n.tl-read .hot { color: #ffb3ba; font-weight: 650; }\n.tl-read hr { border: 0; border-top: 1px solid #36525a; margin: 4px 0; }\n\n/* 參考區 */\n.ref { display: grid; grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr) minmax(0, 1fr); gap: 8px; padding: 8px; min-height: 0; }\n.col { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow-y: auto; overflow-x: hidden; }\n.sec + .sec { border-top: 1px solid var(--line); }\n.sec-h { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 10px; background: var(--head); border-bottom: 1px solid var(--line); }\n.sec-h h2 { font-size: 13px; font-weight: 650; }\n.sec-h .meta { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sec-h .sp { flex: 1; }\n.note { padding: 8px 10px; color: var(--ink-3); font-size: 12.5px; }\n.note.err { color: var(--hi); }\n.ib { display: inline-grid; place-items: center; width: 24px; height: 20px; flex: none; border: 0; border-radius: 4px; background: none; color: #8498a0; padding: 0; }\n.ib:hover, .ib:focus-visible { background: var(--accent-bg); color: var(--accent-ink); }\n.ib-text { width: auto; display: inline-flex; gap: 4px; padding: 0 7px 0 4px; height: 22px; color: var(--accent-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }\n.row { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 2px 10px; min-height: 23px; border-top: 1px solid var(--line-soft); }\n.row:first-child { border-top: 0; }\n.row:hover { background: #f6f9f9; }\n.row .ib { align-self: center; }\n.row .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.row .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; }\n.row .dose { color: var(--ink-2); font-size: 12px; }\n.grp { padding: 4px 10px 1px; font-size: 12px; color: var(--ink-3); background: #fafcfc; border-top: 1px solid var(--line-soft); }\n.tag { flex: none; min-width: 34px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 12px; font-weight: 600; background: var(--mute-bg); color: var(--ink-2); white-space: nowrap; }\n.tag.new { background: var(--ok-bg); color: var(--ok); }\n.tag.stop { background: var(--hi-bg); color: var(--hi); }\n.tag.edit, .tag.pending { background: var(--warn-bg); color: var(--warn); }\n.tag.prn, .tag.send { background: var(--lo-bg); color: var(--lo); }\n.tag.rep { background: var(--accent-bg); color: var(--accent-ink); }\n.tag.day { background: var(--accent); color: #fff; min-width: 0; }\n.tag.grown { background: var(--hi-bg); color: var(--hi); }\n.dot-new { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 2px; }\n.flash-row { animation: rowflash 1.6s var(--ease); }\n@keyframes rowflash { from { background: #bfe3ea; } to { background: transparent; } }\n\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; font: inherit; color: inherit; }\nth { font-weight: 500; }\ntd, th { padding: 0 4px; height: 21px; text-align: right; white-space: nowrap; overflow: hidden; }\ntd:first-child, th:first-child { text-align: left; padding-left: 10px; text-overflow: ellipsis; }\nthead th { position: sticky; z-index: 2; background: var(--panel); color: var(--ink-2); font-size: 12px; }\nthead tr:last-child th { border-bottom: 1px solid var(--line); }\n.since { background: var(--since); }\nthead th.since { background: var(--since); color: var(--accent-ink); font-weight: 650; }\ntbody tr { border-top: 1px solid var(--line-soft); }\n.nil { color: #a9b8bc; }\n\n.io td, .io th { height: 22px; }\n.io thead th { top: 30px; }\n.io .tot td { font-weight: 650; }\n.io .part td:first-child { padding-left: 22px; color: var(--ink-2); }\n.io .part td { color: var(--ink-2); font-size: 12px; }\n.io .net td { border-top: 1px solid var(--line); font-weight: 650; }\n.io .neg { color: var(--lo); }\n.io small { color: var(--ink-3); font-size: 11px; font-weight: 400; }\n\n.lab-tools { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--line-soft); }\n.lab-tools .meta { color: var(--ink-3); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font-size: 12px; }\n.btn:hover { border-color: #9fb3b7; background: var(--head); }\n.btn[aria-pressed=\"true\"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }\n.lab thead th { top: 30px; }\n.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }\n.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }\n.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }\n.lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }\n.lab .g td:last-child { text-align: right; padding: 0 1px; }\n.lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }\n.lab .k:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }\n.lab .k:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.lab .k small { color: var(--ink-3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.lab td.v { color: var(--ink-2); padding: 0 2px; }\n.lab td.v.last { color: var(--ink); font-weight: 650; }\n.lab td:last-child, .lab th:last-child { padding: 0 1px; }\n.lab .c { display: inline-block; padding: 0 4px; border-radius: 3px; line-height: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }\n.lab .c.hi { background: var(--hi-bg); color: var(--hi); font-weight: 650; }\n.lab .c.lo { background: var(--lo-bg); color: var(--lo); font-weight: 650; }\n.lab sup { font-size: 9px; color: var(--ink-3); margin-left: 1px; }\n.lab .d { color: var(--ink-3); font-size: 12px; }\n.lab tr.hide { display: none; }\n.lab tr.open { background: #f6f9f9; }\n.lab tr.trend td { padding: 0; height: auto; background: #f6f9f9; text-align: left; }\n.lab tr.trend svg { display: block; width: 100%; height: 66px; }\n.lab tr.trend text { font-size: 11px; fill: var(--ink-2); font-family: var(--ui); }\n.lab .band { fill: #dfeaeb; }\n.lab .ln { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }\n.lab .pt { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }\n.lab .pt.hi { fill: var(--hi); stroke: var(--hi); }\n.lab .pt.lo { fill: var(--lo); stroke: var(--lo); }\n\n.cover { padding: 6px 10px 7px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 4px; }\n.cover div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }\n.cover b { font-weight: 650; }\n.cover .sub { color: var(--ink-3); font-size: 12px; }\n.days td, .days th { height: 20px; font-size: 12px; }\n.days thead th { top: 30px; }\n.days td:nth-child(2), .days th:nth-child(2) { text-align: left; text-overflow: ellipsis; }\n.days tr.g1 td { background: #fdf1f2; }\n.daybtn, .linkbtn { all: unset; cursor: pointer; color: var(--accent-ink); font: inherit; font-size: 12px; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }\n.daybtn:focus-visible, .linkbtn:focus-visible { outline: 2px solid var(--accent); }\n.days .n-g { color: var(--hi); font-weight: 650; }\n.days .n-p { color: var(--warn); font-weight: 650; }\n.sub-h { padding: 5px 10px 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); border-top: 1px solid var(--line); background: #fafcfc; display: flex; gap: 6px; align-items: baseline; }\n.sub-h span { font-weight: 400; color: var(--ink-3); }\n.org { font-weight: 650; color: var(--hi); }\n.stain { display: block; }\n.abg thead th { position: static; height: auto; vertical-align: bottom; padding: 3px 4px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }\n.abg thead th small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 400; }\n.abg td { height: 22px; }\n.abg .mic { color: var(--ink-3); font-size: 12px; display: inline-block; min-width: 34px; }\n.abg .sir { display: inline-block; width: 20px; text-align: center; border-radius: 3px; font-weight: 700; font-size: 12px; line-height: 17px; }\n.abg .S { background: var(--ok-bg); color: var(--ok); }\n.abg .I, .abg .SDD { background: var(--warn-bg); color: var(--warn); }\n.abg .R { background: var(--hi-bg); color: var(--hi); }\n.abg tr.using td { background: var(--since); }\n.abg tr.using td:first-child { font-weight: 650; color: var(--accent-ink); }\n.rep .imp { color: var(--ink); }\n.rep .full { padding: 4px 30px 8px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: #f6f9f9; border-top: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }\n.rep .full[hidden] { display: none; }\n.rep .toggle { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; font: inherit; }\n.rep .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.rep .toggle .imp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.nurse .row { align-items: flex-start; }\n.nurse .sub { width: 76px; flex: none; padding-top: 1px; }\n[hidden] { display: none !important; }\n\n.dock.narrow .ref { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); overflow-y: auto; align-content: start; }\n.dock.narrow .col { overflow: visible; }\n.dock.narrow .col3 { grid-column: 1 / -1; }\n.dock.narrow .sec-h, .dock.narrow thead th { position: static; }\n@media (prefers-reduced-motion: reduce) { .flash-row { animation: none; } }\n\n/* 區塊收合、Lab 項目編輯、護理交班 */\n.fold { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); flex: none; }\n.fold:hover { background: var(--line-soft); color: var(--ink); }\n.fold:focus-visible { outline: 2px solid var(--accent); }\n.fold .ic { width: 14px; height: 14px; transition: transform .12s; }\n.sec.folded .fold .ic { transform: rotate(-90deg); }\n.sec.folded .sec-b { display: none; }\n.sec.folded .sec-h { border-bottom: 0; }\n.lab td:first-child:has(.labck) { display: flex; align-items: center; }\n.labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }\n.lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }\n.handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }\n/* 窄版：兩欄依內容長高，整個參考區一起捲（不然矮螢幕會把欄壓扁、互相蓋住） */\n.dock.narrow .ref { grid-auto-rows: max-content; }\n.dock.narrow .col { min-height: max-content; }\n@media (prefers-reduced-motion: reduce) { .fold .ic { transition: none; } }\n/* 窄版的工具列放不下狀態訊息：訊息自己佔第二行，按鈕可以換行 */\n.dock.narrow .bar { flex-wrap: wrap; height: auto; min-height: 38px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }\n.dock.narrow .bar .status { order: 9; flex: 0 0 100%; }\n.dock.narrow .bar .status:empty { display: none; }\n.dock.narrow #barWho, .dock.narrow .bar label:not(.range-n) { display: none; }\n.dock.narrow .bar select { max-width: 128px; }\n.dock.narrow .bar { column-gap: 6px; }\n/* 自訂天數（時間軸、Lab）、選取的時間點、Lab 翻頁 */\n.range-n { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; }\n.range-n[hidden] { display: none; }\n.range-n input { width: 44px; height: 24px; padding: 0 2px 0 5px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font: inherit; font-variant-numeric: tabular-nums; }\n.lab-n { color: var(--ink-2); }\n.lab-n input { height: 22px; border-color: var(--line); background: var(--panel); color: var(--ink); }\n.range-n input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.pager { display: inline-flex; gap: 2px; }\n.pager .btn { padding: 0 7px; font-size: 14px; line-height: 20px; }\n.btn:disabled { opacity: .4; cursor: default; }\n.tl-pin { stroke: var(--accent); stroke-width: 1.5; }\n.tl-plot { cursor: crosshair; }\n.tl-leg.pinned .v { color: var(--accent-ink); }\n.tl-leg.pinned .v.hi { color: var(--hi); }\n.tl-leg.pinned .v.lo { color: var(--lo); }\n.tl-leg.pinned .v.sv1 { color: #8a6200; }\n.tl-leg.pinned .v.sv2 { color: #b34a00; }\n.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }\n.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }\n.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }\n.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }\n.tl-leg.pinned .v.nv.n3 { color: #fff; }\n.tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }\n.lab-tools { flex-wrap: wrap; row-gap: 4px; }\n.tl-leg.axis .lim { color: var(--warn); }\n\n/* 一鍵帶入：工具列上唯一的主要動作 */\n.bar-btn.primary { background: #e6f4f6; border-color: #e6f4f6; color: #0b3c46; font-weight: 650; }\n.bar-btn.primary:hover { background: #fff; border-color: #fff; }\n/* 窄版：其餘按鈕只留圖示（title 有說明），把位置讓給「帶入」與天數輸入框 */\n.dock.narrow .bar-btn .t { display: none; }\n.dock.narrow .bar-btn { padding: 0 7px; }\n.dock.narrow .bar-btn.primary { padding: 0 9px; }\n/* 窄版的狀態訊息自己一行：一鍵帶入的結果比較長，讓它最多排兩行 */\n.dock.narrow .bar .status { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }\n\n/* 隔離：床號旁邊，要一眼看得到 */\n.iso { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 7px; border-radius: 5px; background: #8a2330; color: #fff; font-size: 12px; white-space: nowrap; }\n.iso[hidden] { display: none; }\n.iso b { font-size: 12.5px; font-weight: 650; padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, .18); line-height: 19px; }\n\n/* 帶入列：游標停在 note 的 [Abx]、[Lab]、[Pathogen]… 段落時，那一段可以帶入的資料 */\n.ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; max-height: 92px; overflow-y: auto; padding: 6px 10px; background: #fff8e1; border-bottom: 1px solid #e2cf96; font-size: 12.5px; }\n.ctx[hidden] { display: none; }\n.ctx > b { color: var(--warn); font-weight: 650; margin-right: 2px; }\n.ctx button { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; height: 24px; padding: 0 8px; border: 1px solid #d8c48a; border-radius: 5px; background: #fff; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ctx button:hover { background: var(--accent-bg); border-color: var(--accent); }\n.ctx button.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }\n.ctx button.main:hover { background: var(--accent-ink); }\n.ctx button .ic { width: 13px; height: 13px; color: var(--accent); }\n.ctx button.main .ic { color: #fff; }\n.ctx .hint { color: var(--ink-3); }\n.bar-btn .cnt:not(:empty) { min-width: 16px; padding: 0 4px; border-radius: 8px; background: #ffd98a; color: var(--shell); font-size: 11px; font-weight: 700; text-align: center; }\n";
+const PNW_CSS = ":host {\n  all: initial;\n  --shell: #0f3540; --shell-2: #1a4855; --shell-line: #2c5b68; --on-shell: #eef5f6; --on-shell-dim: #b3cbd0;\n  --ground: #e6ecec; --panel: #ffffff; --head: #f1f5f5; --line: #cfd9da; --line-soft: #e4eaeb;\n  --ink: #12282e; --ink-2: #41585f; --ink-3: #5a7078;\n  --accent: #0b6676; --accent-ink: #084c58; --accent-bg: #dceef1; --since: #eaf5f6;\n  --hi: #ad1f2d; --hi-bg: #fde6e8; --lo: #1a59a0; --lo-bg: #e1edfa;\n  --ok: #1c6f37; --ok-bg: #dff2e3; --warn: #7d5200; --warn-bg: #fbecc8; --mute-bg: #e9eeee;\n  --ui: \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft JhengHei UI\", \"PingFang TC\", system-ui, sans-serif;\n  --ease: cubic-bezier(.16, 1, .3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\n* { scrollbar-width: thin; scrollbar-color: #b4c3c6 transparent; }\n::selection { background: #b9dfe6; color: var(--ink); }\nbutton, select { font: inherit; color: inherit; cursor: pointer; }\n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }\nh2, p, ul { margin: 0; padding: 0; }\nul { list-style: none; }\n.ic { width: 16px; height: 16px; flex: none; }\n\n.dock {\n  position: fixed; top: 0; right: 0; bottom: 0; width: var(--dock-w, 1220px); z-index: 2147483000;\n  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto auto minmax(0, 1fr);\n  background: var(--ground); color: var(--ink); border-left: 1px solid #7f979c;\n  font: 13px/1.45 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-align: left;\n}\n.dock[hidden] { display: none; }\n.reopen {\n  position: fixed; right: 0; top: 40%; z-index: 2147483000; writing-mode: vertical-rl;\n  padding: 10px 5px; border: 0; border-radius: 6px 0 0 6px; background: var(--shell); color: var(--on-shell); font: 600 13px var(--ui); letter-spacing: .1em;\n}\n.reopen[hidden] { display: none; }\n\n/* 工具列 */\n.bar { display: flex; align-items: center; gap: 10px; height: 38px; min-width: 0; padding: 0 8px 0 12px; background: var(--shell); color: var(--on-shell); white-space: nowrap; }\n.bar > * { flex: none; }\n.bar :focus-visible { outline-color: #9fe0ea; }\n.bar b { font-size: 14px; font-weight: 650; }\n.bar .dim { color: var(--on-shell-dim); font-size: 12px; }\n.bar .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--on-shell-dim); font-size: 12.5px; }\n.bar .status.done { color: #c9f1c9; font-weight: 600; }\n.bar .status.warn { color: #ffd98a; font-weight: 600; }\n.bar select { height: 26px; max-width: 210px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font-size: 12.5px; padding: 0 4px; }\n.seg { display: flex; border: 1px solid var(--shell-line); border-radius: 5px; overflow: hidden; }\n.seg button { border: 0; background: none; color: var(--on-shell-dim); padding: 3px 9px; font-size: 12.5px; }\n.seg button + button { border-left: 1px solid var(--shell-line); }\n.seg button:hover { color: var(--on-shell); background: var(--shell-2); }\n.seg button[aria-pressed=\"true\"] { background: var(--on-shell); color: var(--shell); font-weight: 600; }\n.bar-btn { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--shell-line); border-radius: 5px; background: none; color: var(--on-shell); font-size: 12.5px; }\n.bar-btn:hover { background: var(--shell-2); }\n.bar-btn[aria-pressed=\"true\"] { background: var(--shell-2); border-color: #5d8d99; }\n\n/* 時間軸 */\n.tl { display: grid; grid-template-columns: 224px minmax(0, 1fr); align-items: start; background: var(--panel); border-bottom: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; }\n.tl-legend { background: var(--head); border-right: 1px solid var(--line); }\n.tl-leg { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 10px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }\n.tl-leg:first-child { border-top: 0; }\n.tl-leg .n { width: 38px; color: var(--ink-2); font-size: 12px; flex: none; }\n.tl-leg .v { font-size: 14px; font-weight: 650; }\n.tl-leg .v.hi { color: var(--hi); }\n.tl-leg .v.lo { color: var(--lo); }\n.tl-leg .s { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.abx { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding-top: 2px; }\n.tl-leg.abx div { display: flex; gap: 8px; height: 17px; align-items: center; font-size: 12px; overflow: hidden; }\n.tl-leg.abx b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg.axis { justify-content: space-between; color: var(--ink-3); font-size: 12px; }\n.tl-leg .ib { margin-left: auto; }\n.tl-leg.wrap { flex-wrap: wrap; align-content: center; row-gap: 1px; column-gap: 6px; }\n.tl-leg.wrap .s { flex: 1 1 0; min-width: 0; }\n.tl-leg .sub { flex-basis: 100%; padding-left: 45px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .v small { font-size: 12px; font-weight: 600; }\n/* 嚴重度：1 黃、2 橘、3 紅（NEWS2 的分段） */\n.tl-leg .v.sv1 { color: #8a6200; }\n.tl-leg .v.sv2 { color: #b34a00; }\n.tl-leg .v.sv3 { color: var(--hi); }\n.tl-leg .d { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; }\n.tl-leg .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-leg .v.nv { min-width: 20px; text-align: center; border-radius: 3px; padding: 0 4px; }\n.tl-leg .v.nv.n0 { background: var(--mute-bg); color: var(--ink-2); }\n.tl-leg .v.nv.n1 { background: #fbe7a6; color: #6b4b00; }\n.tl-leg .v.nv.n2 { background: #f6a86a; color: #4a1d00; }\n.tl-leg .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-leg .v.o2v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }\n.tl-leg .v.o2v.o0 { color: var(--ink-2); font-weight: 600; }\n.tl-leg .v.o2v.o3, .tl-leg .v.o2v.o4 { color: var(--hi); }\n.tl-leg .fev { flex-basis: 100%; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }\n.tl-leg .fev.hi { color: var(--hi); font-weight: 600; }\n.tl-plot { position: relative; min-width: 0; }\n#tlSvg { display: block; width: 100%; }\n#tlSvg text { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }\n.tl-since { fill: var(--since); }\n.tl-sep { stroke: var(--line-soft); }\n.tl-day { stroke: var(--line); }\n.tl-tick { stroke: var(--line-soft); }\n.tl-thr { stroke: var(--hi); stroke-dasharray: 3 3; opacity: .55; }\n.tl-z.z1 { fill: #f2c94c; opacity: .2; }\n.tl-z.z2 { fill: #f2994a; opacity: .22; }\n.tl-z.z3 { fill: #eb5757; opacity: .18; }\n.tl-thr.map { stroke: var(--hi); stroke-dasharray: none; opacity: .3; }\n.tl-bprib { fill: #6f8f98; opacity: .22; }\n.tl-line.map { stroke: var(--ink-2); stroke-width: 1.2; stroke-dasharray: 4 2; opacity: .8; }\n.tl-news.n0 { fill: #dfe7e8; }\n.tl-news.n1 { fill: #f7d774; }\n.tl-news.n2 { fill: #f08a3c; }\n.tl-news.n3 { fill: #c4232f; }\n#tlSvg text.news { font-size: 10px; font-weight: 700; fill: #3b2a00; }\n#tlSvg text.news.n2 { fill: #3a1600; }\n#tlSvg text.news.n3 { fill: #fff; }\n.tl-o2.o0 { fill: #c9d4d6; }\n.tl-o2.o1 { fill: #cfe6ee; }\n.tl-o2.o2 { fill: #9fd0df; }\n.tl-o2.o3 { fill: #f6b37a; }\n.tl-o2.o4 { fill: #e0606b; }\n.tl-o2.ox { fill: #e3e3e3; }\n.tl-o2chg { stroke: var(--ink-2); stroke-width: 1.2; }\n.tl-o2chg.up { stroke: var(--hi); stroke-width: 2; }\n.tl-o2chg.ord { stroke: var(--ink-3); stroke-width: 1; }\n.tl-o2ord { stroke-width: 3; stroke-linecap: butt; }\n.tl-o2ord.o1 { stroke: #7fb6c8; } .tl-o2ord.o2 { stroke: #4f97b0; } .tl-o2ord.o3 { stroke: #e08a45; } .tl-o2ord.o4 { stroke: #c4232f; }\n.tl-o2ord.prn { stroke-dasharray: 3 3; opacity: .7; }\n#tlSvg text.o2ord { font-size: 10px; fill: var(--ink-2); }\n#tlSvg text.o2 { font-size: 10.5px; font-weight: 600; fill: var(--ink); }\n#tlSvg text.o2.up { fill: var(--hi); font-weight: 700; }\n.tl-gut { fill: var(--head); }\n#tlSvg text.ax, #tlSvg text.lab { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }\n#tlSvg text.ax { font-size: 10px; fill: var(--ink-3); }\n#tlSvg text.lo { fill: var(--lo); font-weight: 650; }\n.tl-line.sys { stroke: #3d5a62; stroke-width: 1.8; }\n.tl-line { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; }\n.tl-line.t { stroke: #7a4a16; stroke-width: 1.7; }\n.tl-dot { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }\n.tl-dot.t { stroke: #7a4a16; }\n.tl-dot.hi { fill: var(--hi); stroke: var(--hi); }\n.tl-dot.lo { fill: var(--lo); stroke: var(--lo); }\n.tl-bp { stroke: #6f8f98; stroke-width: 1; opacity: .7; }\n.tl-dot.s0 { fill: var(--panel); stroke: #6c8288; stroke-width: 1.1; }\n.tl-dot.s1 { fill: #e6b422; stroke: #9c7300; stroke-width: 1; }\n.tl-dot.s2 { fill: #ec7a2a; stroke: #a54700; stroke-width: 1; }\n.tl-dot.s3 { fill: var(--hi); stroke: #7a0e18; stroke-width: 1.2; }\n#tlSvg text.s1 { fill: #7a5600; font-weight: 650; }\n#tlSvg text.s2 { fill: #a54100; font-weight: 700; }\n#tlSvg text.s3 { fill: var(--hi); font-weight: 700; }\n.tl-in { fill: #7fb9c4; }\n.tl-out { fill: #53666d; }\n#tlSvg text.net { fill: var(--ink); font-weight: 600; }\n#tlSvg text.net.neg { fill: var(--lo); }\n#tlSvg text.val { fill: var(--ink); }\n#tlSvg text.hi { fill: var(--hi); font-weight: 650; }\n.tl-abx { fill: var(--accent); }\n.tl-abx.ended { fill: #9aaeb3; }\n.tl-abx.alt { fill: #5b4a9c; }\n#tlSvg text.abx { fill: #fff; font-weight: 600; }\n.tl-cx { cursor: pointer; }\n.tl-cx path { stroke-width: 1.4; }\n.tl-cx.grown path { fill: var(--hi); stroke: var(--hi); }\n.tl-cx.pending path { fill: var(--warn-bg); stroke: var(--warn); }\n.tl-cx.ng path { fill: var(--mute-bg); stroke: var(--ink-3); }\n#tlSvg tspan.grown { fill: var(--hi); font-weight: 650; }\n#tlSvg tspan.pending { fill: var(--warn); font-weight: 600; }\n#tlSvg tspan.ng { fill: var(--ink-3); }\n#tlSvg text.since { fill: var(--accent-ink); font-weight: 600; }\n.tl-cross { stroke: var(--ink); stroke-width: 1; opacity: .55; pointer-events: none; }\n.tl-dayhi { fill: var(--accent); opacity: .12; pointer-events: none; }\n.tl-read { position: absolute; top: 6px; z-index: 5; pointer-events: none; min-width: 168px; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: #f0f6f7; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px -4px rgba(9, 32, 38, .45); }\n.tl-read[hidden] { display: none; }\n.tl-read b { font-weight: 600; }\n.tl-read .k { color: #a9c2c7; display: inline-block; width: 42px; }\n.tl-read .hot { color: #ffb3ba; font-weight: 650; }\n.tl-read hr { border: 0; border-top: 1px solid #36525a; margin: 4px 0; }\n\n/* 參考區 */\n.ref { display: grid; grid-template-columns: var(--cols, minmax(0, 0.93fr) 8px minmax(0, 1.07fr) 8px minmax(0, 1fr)); gap: 0; padding: 0 8px 8px; min-height: 0; }\n.col { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow-y: auto; overflow-x: hidden; }\n.sec + .sec { border-top: 1px solid var(--line); }\n.sec-h { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 6px 3px 10px; background: var(--head); border-bottom: 1px solid var(--line); }\n.sec-h h2 { font-size: 13px; font-weight: 650; }\n.sec-h .meta { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sec-h .sp { flex: 1; }\n.note { padding: 8px 10px; color: var(--ink-3); font-size: 12.5px; }\n.note.err { color: var(--hi); }\n.ib { display: inline-grid; place-items: center; width: 24px; height: 20px; flex: none; border: 0; border-radius: 4px; background: none; color: #8498a0; padding: 0; }\n.ib:hover, .ib:focus-visible { background: var(--accent-bg); color: var(--accent-ink); }\n.ib-text { width: auto; display: inline-flex; gap: 4px; padding: 0 7px 0 4px; height: 22px; color: var(--accent-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }\n.row { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 2px 10px; min-height: 23px; border-top: 1px solid var(--line-soft); }\n.row:first-child { border-top: 0; }\n.row:hover { background: #f6f9f9; }\n.row .ib { align-self: center; }\n.row .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.row .sub { color: var(--ink-3); font-size: 12px; white-space: nowrap; }\n.row .dose { color: var(--ink-2); font-size: 12px; }\n.grp { padding: 4px 10px 1px; font-size: 12px; color: var(--ink-3); background: #fafcfc; border-top: 1px solid var(--line-soft); }\n.tag { flex: none; min-width: 34px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 12px; font-weight: 600; background: var(--mute-bg); color: var(--ink-2); white-space: nowrap; }\n.tag.new { background: var(--ok-bg); color: var(--ok); }\n.tag.stop { background: var(--hi-bg); color: var(--hi); }\n.tag.edit, .tag.pending { background: var(--warn-bg); color: var(--warn); }\n.tag.prn, .tag.send { background: var(--lo-bg); color: var(--lo); }\n.tag.rep { background: var(--accent-bg); color: var(--accent-ink); }\n.tag.day { background: var(--accent); color: #fff; min-width: 0; }\n.tag.grown { background: var(--hi-bg); color: var(--hi); }\n.dot-new { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 2px; }\n.flash-row { animation: rowflash 1.6s var(--ease); }\n@keyframes rowflash { from { background: #bfe3ea; } to { background: transparent; } }\n\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; font: inherit; color: inherit; }\nth { font-weight: 500; }\ntd, th { padding: 0 4px; height: 21px; text-align: right; white-space: nowrap; overflow: hidden; }\ntd:first-child, th:first-child { text-align: left; padding-left: 10px; text-overflow: ellipsis; }\nthead th { position: sticky; z-index: 2; background: var(--panel); color: var(--ink-2); font-size: 12px; }\nthead tr:last-child th { border-bottom: 1px solid var(--line); }\n.since { background: var(--since); }\nthead th.since { background: var(--since); color: var(--accent-ink); font-weight: 650; }\ntbody tr { border-top: 1px solid var(--line-soft); }\n.nil { color: #a9b8bc; }\n\n.io td, .io th { height: 22px; }\n.io thead th { top: 30px; }\n.io .tot td { font-weight: 650; }\n.io .part td:first-child { padding-left: 22px; color: var(--ink-2); }\n.io .part td { color: var(--ink-2); font-size: 12px; }\n.io .net td { border-top: 1px solid var(--line); font-weight: 650; }\n.io .neg { color: var(--lo); }\n.io small { color: var(--ink-3); font-size: 11px; font-weight: 400; }\n\n.lab-tools { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--line-soft); }\n.lab-tools .meta { color: var(--ink-3); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font-size: 12px; }\n.btn:hover { border-color: #9fb3b7; background: var(--head); }\n.btn[aria-pressed=\"true\"] { background: var(--accent-bg); border-color: #8ec3cc; color: var(--accent-ink); }\n.lab thead th { top: 30px; }\n.lab thead tr:nth-child(2) th { top: 51px; font-size: 11px; color: var(--ink-3); }\n.lab thead tr.pickrow th { top: 72px; height: 20px; font-size: 11px; font-weight: 400; color: var(--ink-3); }\n.lab thead tr.pickrow input { margin: 0; vertical-align: middle; cursor: pointer; }\n.lab .g td { background: var(--head); color: var(--ink-2); font-size: 12px; font-weight: 650; height: 22px; text-align: left; }\n.lab .g td:last-child { text-align: right; padding: 0 1px; }\n.lab .k { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 5px; width: 100%; color: var(--ink); font: inherit; }\n.lab .k:hover { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }\n.lab .k:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.lab .k small { color: var(--ink-3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.lab td.v { color: var(--ink-2); padding: 0 2px; }\n.lab td.v.last { color: var(--ink); font-weight: 650; }\n.lab td:last-child, .lab th:last-child { padding: 0 1px; }\n.lab .c { display: inline-block; padding: 0 4px; border-radius: 3px; line-height: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }\n.lab .c.hi { background: var(--hi-bg); color: var(--hi); font-weight: 650; }\n.lab .c.lo { background: var(--lo-bg); color: var(--lo); font-weight: 650; }\n.lab sup { font-size: 9px; color: var(--ink-3); margin-left: 1px; }\n.lab .d { color: var(--ink-3); font-size: 12px; }\n.lab tr.hide { display: none; }\n.lab tr.open { background: #f6f9f9; }\n.lab tr.trend td { padding: 0; height: auto; background: #f6f9f9; text-align: left; }\n.lab tr.trend svg { display: block; width: 100%; height: 66px; }\n.lab tr.trend text { font-size: 11px; fill: var(--ink-2); font-family: var(--ui); }\n.lab .band { fill: #dfeaeb; }\n.lab .ln { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }\n.lab .pt { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.4; }\n.lab .pt.hi { fill: var(--hi); stroke: var(--hi); }\n.lab .pt.lo { fill: var(--lo); stroke: var(--lo); }\n\n.cover { padding: 6px 10px 7px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 4px; }\n.cover div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }\n.cover b { font-weight: 650; }\n.cover .sub { color: var(--ink-3); font-size: 12px; }\n.days td, .days th { height: 20px; font-size: 12px; }\n.days thead th { top: 30px; }\n.days td:nth-child(2), .days th:nth-child(2) { text-align: left; text-overflow: ellipsis; }\n.days tr.g1 td { background: #fdf1f2; }\n.daybtn, .linkbtn { all: unset; cursor: pointer; color: var(--accent-ink); font: inherit; font-size: 12px; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }\n.daybtn:focus-visible, .linkbtn:focus-visible { outline: 2px solid var(--accent); }\n.days .n-g { color: var(--hi); font-weight: 650; }\n.days .n-p { color: var(--warn); font-weight: 650; }\n.sub-h { padding: 5px 10px 2px; font-size: 12px; font-weight: 650; color: var(--ink-2); border-top: 1px solid var(--line); background: #fafcfc; display: flex; gap: 6px; align-items: baseline; }\n.sub-h span { font-weight: 400; color: var(--ink-3); }\n.org { font-weight: 650; color: var(--hi); }\n.stain { display: block; }\n.abg thead th { position: static; height: auto; vertical-align: bottom; padding: 3px 4px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }\n.abg thead th small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 400; }\n.abg td { height: 22px; }\n.abg .mic { color: var(--ink-3); font-size: 12px; display: inline-block; min-width: 34px; }\n.abg .sir { display: inline-block; width: 20px; text-align: center; border-radius: 3px; font-weight: 700; font-size: 12px; line-height: 17px; }\n.abg .S { background: var(--ok-bg); color: var(--ok); }\n.abg .I, .abg .SDD { background: var(--warn-bg); color: var(--warn); }\n.abg .R { background: var(--hi-bg); color: var(--hi); }\n.abg tr.using td { background: var(--since); }\n.abg tr.using td:first-child { font-weight: 650; color: var(--accent-ink); }\n.rep .imp { color: var(--ink); }\n.rep .full { padding: 4px 30px 8px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; background: #f6f9f9; border-top: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }\n.rep .full[hidden] { display: none; }\n.rep .toggle { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; font: inherit; }\n.rep .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.rep .toggle .imp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }\n.nurse .row { align-items: flex-start; }\n.nurse .sub { width: 76px; flex: none; padding-top: 1px; }\n[hidden] { display: none !important; }\n\n.dock.narrow .ref { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 8px; overflow-y: auto; align-content: start; }\n.dock.narrow .split-v { display: none; }\n.dock.narrow .col { overflow: visible; }\n.dock.narrow .col3 { grid-column: 1 / -1; }\n.dock.narrow .sec-h, .dock.narrow thead th { position: static; }\n@media (prefers-reduced-motion: reduce) { .flash-row { animation: none; } }\n\n/* 區塊收合、Lab 項目編輯、護理交班 */\n.fold { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -6px; border-radius: 4px; cursor: pointer; color: var(--ink-2); flex: none; }\n.fold:hover { background: var(--line-soft); color: var(--ink); }\n.fold:focus-visible { outline: 2px solid var(--accent); }\n.fold .ic { width: 14px; height: 14px; transition: transform .12s; }\n.sec.folded .fold .ic { transform: rotate(-90deg); }\n.sec.folded .sec-b { display: none; }\n.sec.folded .sec-h { border-bottom: 0; }\n.lab td:first-child:has(.labck) { display: flex; align-items: center; }\n.labck { margin: 0 6px 0 0; flex: none; accent-color: var(--accent); }\n.lab tr.off .k, .lab tr.off td.v, .lab tr.off .d { opacity: .42; }\n.handoff { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; color: var(--ink); }\n/* 窄版：兩欄依內容長高，整個參考區一起捲（不然矮螢幕會把欄壓扁、互相蓋住） */\n.dock.narrow .ref { grid-auto-rows: max-content; }\n.dock.narrow .col { min-height: max-content; }\n@media (prefers-reduced-motion: reduce) { .fold .ic { transition: none; } }\n/* 窄版的工具列放不下狀態訊息：訊息自己佔第二行，按鈕可以換行 */\n.dock.narrow .bar { flex-wrap: wrap; height: auto; min-height: 38px; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }\n.dock.narrow .bar .status { order: 9; flex: 1 1 320px; }\n/* 窄的時候第二行：狀態＋時間軸的放大／精簡＋清單、重抓、收起 */\n.dock.narrow #btnScale, .dock.narrow #btnCompact, .dock.narrow #btnList, .dock.narrow #btnReload, .dock.narrow #btnHide { order: 10; }\n.dock.narrow #barWho, .dock.narrow .bar label:not(.range-n) { display: none; }\n.dock.narrow .bar select { max-width: 128px; }\n.dock.narrow .bar { column-gap: 6px; }\n/* 自訂天數（時間軸、Lab）、選取的時間點、Lab 翻頁 */\n.range-n { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; }\n.range-n[hidden] { display: none; }\n.range-n input { width: 44px; height: 24px; padding: 0 2px 0 5px; border: 1px solid var(--shell-line); border-radius: 5px; background: var(--shell-2); color: var(--on-shell); font: inherit; font-variant-numeric: tabular-nums; }\n.lab-n { color: var(--ink-2); }\n.lab-n input { height: 22px; border-color: var(--line); background: var(--panel); color: var(--ink); }\n.range-n input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n.pager { display: inline-flex; gap: 2px; }\n.pager .btn { padding: 0 7px; font-size: 14px; line-height: 20px; }\n.btn:disabled { opacity: .4; cursor: default; }\n.tl-pin { stroke: var(--accent); stroke-width: 1.5; }\n.tl-plot { cursor: crosshair; }\n.tl-leg.pinned .v { color: var(--accent-ink); }\n.tl-leg.pinned .v.hi { color: var(--hi); }\n.tl-leg.pinned .v.lo { color: var(--lo); }\n.tl-leg.pinned .v.sv1 { color: #8a6200; }\n.tl-leg.pinned .v.sv2 { color: #b34a00; }\n.tl-leg.pinned .v.sv3, .tl-leg.pinned .v.o2v.o3, .tl-leg.pinned .v.o2v.o4 { color: var(--hi); }\n.tl-leg.pinned .v.nv.n0 { color: var(--ink-2); }\n.tl-leg.pinned .v.nv.n1 { color: #6b4b00; }\n.tl-leg.pinned .v.nv.n2 { color: #4a1d00; }\n.tl-leg.pinned .v.nv.n3 { color: #fff; }\n.tl-leg.axis .linkbtn { overflow: hidden; text-overflow: ellipsis; }\n.lab-tools { flex-wrap: wrap; row-gap: 4px; }\n.tl-leg.axis .lim { color: var(--warn); }\n\n/* 一鍵帶入：工具列上唯一的主要動作 */\n.bar-btn.primary { background: #e6f4f6; border-color: #e6f4f6; color: #0b3c46; font-weight: 650; }\n.bar-btn.primary:hover { background: #fff; border-color: #fff; }\n/* 窄版：其餘按鈕只留圖示（title 有說明），把位置讓給「帶入」與天數輸入框 */\n.dock.narrow .bar-btn .t { display: none; }\n.dock.narrow .bar-btn { padding: 0 7px; }\n.dock.narrow .bar-btn.primary { padding: 0 9px; }\n/* 窄版的狀態訊息自己一行：一鍵帶入的結果比較長，讓它最多排兩行 */\n.dock.narrow .bar .status { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }\n\n/* 隔離：床號旁邊，要一眼看得到 */\n.iso { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 7px; border-radius: 5px; background: #8a2330; color: #fff; font-size: 12px; white-space: nowrap; }\n.iso[hidden] { display: none; }\n.iso b { font-size: 12.5px; font-weight: 650; padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, .18); line-height: 19px; }\n\n/* 帶入列：游標停在 note 的 [Abx]、[Lab]、[Pathogen]… 段落時，那一段可以帶入的資料 */\n.ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; max-height: 92px; overflow-y: auto; padding: 6px 10px; background: #fff8e1; border-bottom: 1px solid #e2cf96; font-size: 12.5px; }\n.ctx[hidden] { display: none; }\n.ctx > b { color: var(--warn); font-weight: 650; margin-right: 2px; }\n.ctx button { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; height: 24px; padding: 0 8px; border: 1px solid #d8c48a; border-radius: 5px; background: #fff; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ctx button:hover { background: var(--accent-bg); border-color: var(--accent); }\n.ctx button.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }\n.ctx button.main:hover { background: var(--accent-ink); }\n.ctx button .ic { width: 13px; height: 13px; color: var(--accent); }\n.ctx button.main .ic { color: #fff; }\n.ctx .hint { color: var(--ink-3); }\n.bar-btn .cnt:not(:empty) { min-width: 16px; padding: 0 4px; border-radius: 8px; background: #ffd98a; color: var(--shell); font-size: 11px; font-weight: 700; text-align: center; }\n\n/* 拖曳分隔：工作畫面左緣（寬度）、時間軸與下方三欄之間（高度）、三欄之間（欄寬） */\n.split-dock { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; z-index: 20; cursor: col-resize; touch-action: none; }\n.split-dock:hover, .split-dock.drag { background: linear-gradient(90deg, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }\n.split-h { height: 8px; cursor: row-resize; touch-action: none; position: relative; }\n.split-h::after { content: \"\"; position: absolute; left: 50%; top: 2px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: #b9c8cb; }\n.split-h:hover::after, .split-h.drag::after { background: var(--accent); width: 88px; margin-left: -44px; }\n.split-v { cursor: col-resize; touch-action: none; position: relative; }\n.split-v::after { content: \"\"; position: absolute; top: 50%; left: 2px; width: 4px; height: 44px; margin-top: -22px; border-radius: 2px; background: #c3d0d3; }\n.split-v:hover::after, .split-v.drag::after { background: var(--accent); height: 88px; margin-top: -44px; }\n.dock.dragging, .dock.dragging * { user-select: none !important; }\n.dock.dragging .tl-plot { cursor: inherit; }\n.tl.folded { display: block; overflow: hidden; }\n.tl.folded .tl-legend, .tl.folded .tl-plot { display: none; }\n#btnVs .ic { transition: transform .12s; }\n#btnVs[aria-pressed=\"false\"] .ic { transform: rotate(-90deg); }\n/* 收合時的一行摘要：只留最新數值 */\n.tl-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; padding: 5px 12px; background: var(--head); font-size: 12.5px; white-space: nowrap; }\n.tl-sum[hidden] { display: none; }\n.tl-sum .si { display: inline-flex; align-items: baseline; gap: 5px; }\n.tl-sum .n { color: var(--ink-3); font-size: 12px; }\n.tl-sum .v { font-weight: 650; font-size: 13.5px; }\n.tl-sum .v small { font-weight: 600; }\n.tl-sum .v.sv1 { color: #8a6200; } .tl-sum .v.sv2 { color: #b34a00; } .tl-sum .v.sv3 { color: var(--hi); }\n.tl-sum .v.nv { border-radius: 3px; padding: 0 4px; }\n.tl-sum .v.nv.n0 { background: var(--mute-bg); } .tl-sum .v.nv.n1 { background: #fbe7a6; } .tl-sum .v.nv.n2 { background: #f6a86a; } .tl-sum .v.nv.n3 { background: var(--hi); color: #fff; }\n.tl-sum .d { font-size: 11.5px; color: var(--ink-3); }\n.tl-sum .d.big { color: #fff; background: var(--hi); border-radius: 3px; padding: 0 4px; font-weight: 700; }\n.tl-sum .t { color: var(--ink-3); font-size: 11.5px; }\n/* 新的時間軸列：GCS、血糖、尿量、排便 */\n.tl-gcs { stroke-width: 3; stroke-linecap: butt; }\n.tl-gcs.s0 { stroke: #c9d4d6; } .tl-gcs.s1 { stroke: #e6b422; } .tl-gcs.s2 { stroke: #ec7a2a; } .tl-gcs.s3 { stroke: var(--hi); }\n#tlSvg text.gcs { font-size: 10.5px; font-weight: 650; fill: var(--ink-2); }\n#tlSvg text.gcs.s2, #tlSvg text.gcs.s3 { fill: var(--hi); }\n.tl-line.glu { stroke: #6b4e9b; stroke-width: 1.4; }\n.tl-ins { fill: #6b4e9b; }\n#tlSvg text.ins { font-size: 9.5px; fill: #6b4e9b; font-weight: 600; }\n.tl-uo { fill: #d3a93a; }\n.tl-uo.low { fill: var(--hi); }\n#tlSvg text.uo { fill: var(--ink); font-weight: 600; font-size: 10.5px; }\n#tlSvg text.uo.low { fill: var(--hi); }\n#tlSvg text.st { font-size: 10.5px; fill: #6d4c2f; font-weight: 600; }\n#tlSvg text.st.none { fill: var(--ink-3); font-weight: 400; }\n/* 用藥：每一列底下是昨天與今天的給藥格 */\n.tag.self { background: #efe6f7; color: #5b3a85; }\n.mar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 3px; margin-top: 1px; font-size: 11px; line-height: 15px; }\n.mar .md { color: var(--ink-3); margin: 0 1px 0 4px; }\n.mar .md:first-child { margin-left: 0; }\n.mk { display: inline-block; padding: 0 3px; border-radius: 3px; border: 1px solid transparent; font-variant-numeric: tabular-nums; white-space: nowrap; }\n.mk.ok { background: var(--ok-bg); color: var(--ok); }\n.mk.no { background: var(--warn-bg); color: var(--warn); font-weight: 600; }\n.mk.miss { background: var(--hi-bg); color: var(--hi); font-weight: 600; }\n.mk.plan { border-color: var(--line); color: var(--ink-3); }\n.mk.prn { background: var(--lo-bg); color: var(--lo); }\n.mar .none { color: var(--ink-3); }\n.tl-sum .s, .tl-sum .sub, .tl-sum .fev, .tl-sum .ib { display: none; }\n";
 
 // ---- src/workspace/handoff-core.js ----
 // 全病房交班單的整理規則（純函式，不碰 HIS、不碰畫面）：段落名稱對照、timeline 解析與合併、
@@ -5236,11 +5276,14 @@ const PNW_VIEW = (() => {
   const SHELL = `${SPRITE}
 <button class="reopen" type="button" id="btnReopen" hidden>工作畫面</button>
 <div class="dock" id="dock">
+  <div class="split-dock" id="splitDock" title="拖曳調整工作畫面的寬度；雙擊回到預設"></div>
   <div class="bar">
     <b id="barBed"></b><span class="iso" id="barIso" hidden></span><span class="dim" id="barWho"></span>
     <label class="dim" for="baseSel">上一篇</label><select id="baseSel" title="「自上一篇以來」要從哪一篇 note 算起"></select>
     <div class="seg" role="group" aria-label="時間軸範圍"><button type="button" data-range="24">24h</button><button type="button" data-range="72" aria-pressed="true">3 天</button><button type="button" data-range="168">7 天</button><button type="button" data-range="custom" title="自己指定時間軸要看幾天">自訂</button></div>
     <label class="range-n" id="rangeBox" hidden><input type="number" id="rangeDays" min="1" max="60" step="1" value="14" aria-label="時間軸天數"> 天</label>
+    <button class="bar-btn" type="button" id="btnVs" aria-pressed="true" title="生命徵象：展開或收合整個時間軸（收合時只留一行最新數值）">${icon('chev')}<span class="t">生命徵象</span></button>
+    <button class="bar-btn" type="button" id="btnScale" aria-pressed="true" title="放大：各列刻度依這段時間的數值放大，起伏看得清楚；關掉回到固定的臨床刻度（跨天、跨病人比較嚴重度用）">${icon('rows')}<span class="t">放大</span></button>
     <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('rows')}<span class="t">精簡</span></button>
     <button class="bar-btn primary" type="button" id="btnFill" title="一鍵帶入：把 V/S、上一篇之後的新 Lab、影像、培養與病原檢驗、管路放進這篇 note 對應的地方。只填空的地方、只加不刪；V/S 那一段如果全是舊數值會換成新的。不會存檔。">${icon('insert')}帶入</button>
     <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('rows')}<span class="t">展開</span></button>
@@ -5251,11 +5294,13 @@ const PNW_VIEW = (() => {
     <button class="bar-btn" type="button" id="btnHide" title="收起：收起工作畫面，回到 HIS 原本的版面">${icon('close')}<span class="t">收起</span></button>
   </div>
   <div class="ctx" id="ctx" hidden></div>
-  <section class="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
+  <section class="tl" id="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
+    <div class="tl-sum" id="tlSum" hidden></div>
     <div class="tl-legend" id="tlLegend"></div>
     <div class="tl-plot" id="tlPlot"><svg id="tlSvg" role="img" aria-label="時間軸圖"></svg><div class="tl-read" id="tlRead" hidden></div></div>
   </section>
-  <div class="ref"><div class="col col1" id="col1"></div><div class="col col2" id="col2"></div><div class="col col3" id="col3"></div></div>
+  <div class="split-h" id="splitH" role="separator" aria-orientation="horizontal" title="上下拖曳調整時間軸的高度；雙擊回到預設"></div>
+  <div class="ref" id="ref"><div class="col col1" id="col1"></div><div class="split-v" data-split="0" role="separator" aria-orientation="vertical" title="左右拖曳調整欄寬；雙擊回到預設"></div><div class="col col2" id="col2"></div><div class="split-v" data-split="1" role="separator" aria-orientation="vertical" title="左右拖曳調整欄寬；雙擊回到預設"></div><div class="col col3" id="col3"></div></div>
 </div>`;
 
   const ATC = { J: '抗感染', C: '心血管', A: '腸胃與代謝', B: '血液與輸液', N: '神經與止痛', R: '呼吸', H: '荷爾蒙', L: '抗腫瘤與免疫', M: '肌肉骨骼', S: '眼耳', D: '皮膚', G: '泌尿生殖', P: '抗寄生蟲', V: '其他' };
@@ -5288,6 +5333,8 @@ const PNW_VIEW = (() => {
     const pget = (k, d) => { try { const v = localStorage.getItem('pnw.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
     const pset = (k, v) => { try { localStorage.setItem('pnw.' + k, JSON.stringify(v)); } catch (e) { /* 只是記不住 */ } };
     const fold = Object.assign({ since: true, nursing: true, handoff: true }, pget('fold', {}));
+    // 版面：時間軸高度（0＝預設，視窗高的 58%）、生命徵象收合、刻度放大、三欄的比例
+    ui.tlH = +pget('tlH', 0) || 0; ui.vsFold = !!pget('vsFold', false); ui.scale = pget('tlScale', 'zoom'); ui.cols = pget('cols', null);
     const labHide = new Set(pget('labHide', ['eGFR']));
     const secOpen = (key, title, head, cls) => `<section class="sec ${cls || ''} ${fold[key] ? 'folded' : ''}" data-sec="${key}"><div class="sec-h"><button class="fold" type="button" data-fold="${key}" aria-expanded="${!fold[key]}" title="展開或收合「${esc(title)}」" aria-label="展開或收合「${esc(title)}」">${icon('chev')}</button><h2>${esc(title)}</h2>${head || ''}</div><div class="sec-b">`;
     const secClose = '</div></section>';
@@ -5482,14 +5529,97 @@ const PNW_VIEW = (() => {
       }
       return out;
     }
+    /* ---------- 生命徵象頁的其他欄位、I/O 的尿量與大便 ---------- */
+    // 血糖：生命徵象頁的血糖欄（PatCondition@BloodSugar）＋檢驗報告裡血糖機（科室 PO）的 Sugar(One touch)，同一次（30 分鐘內同一個值）只留一筆
+    let gluCache = null;
+    function gluPts() {
+      const vx = (M.vsx && M.vsx.glu) || [], sp = (M.labs && M.labs.specimens) || [];
+      if (gluCache && gluCache.vx === vx && gluCache.sp === sp) return gluCache.list;
+      const list = vx.map((g) => ({ t: g.t, v: g.v, tag: g.tag, src: '護理' }));
+      for (const x of sp) {
+        if (x.dept !== 'PO' || !fin(x.t)) continue;
+        for (const it of x.items) {
+          if (!/sugar|glucose/i.test(it.name)) continue;
+          const v = parseFloat(String(it.val).replace(/^[<>]=?/, ''));
+          if (!fin(v)) continue;
+          if (list.some((g) => Math.abs(g.t - x.t) <= 30 * 60000 && Math.abs(g.v - v) < 1)) continue;
+          list.push({ t: x.t, v, tag: '', src: '血糖機' });
+        }
+      }
+      list.sort((a, b) => a.t - b.t);
+      gluCache = { vx, sp, list };
+      return list;
+    }
+    const gluSev = (v) => (v < 70 ? 3 : v > 300 ? 2 : v > 180 ? 1 : 0);
+    // GCS：E/V/M 有一項變了才算新的一段；總分 ≤ 8 紅、9–12 橘、13–14 黃（V 是 T、E、A 時沒有總分，用 E＋M 判斷：≤ 6 紅、≤ 8 橘、≤ 9 黃）
+    const gcsSev = (g) => { if (g.sum != null) return g.sum <= 8 ? 3 : g.sum <= 12 ? 2 : g.sum <= 14 ? 1 : 0; const em = (g.e || 0) + (g.m || 0); return em <= 6 ? 3 : em <= 8 ? 2 : em <= 9 ? 1 : 0; };
+    const gcsTxt = (g) => (g.sum != null ? `${g.sum} ${g.txt}` : g.txt);
+    // 尿量：I/O 總表的「尿液」這類項目（每個護理日一個總量）。名稱有尿、但不是尿管沖洗／膀胱灌洗
+    function uoDays() {
+      const io = M.io; if (!io || !io.days.length) return [];
+      const its = io.items.filter((it) => it.kind === 'out' && /尿/.test(it.name) && !/沖洗|灌洗|irrigat/i.test(it.name));
+      if (!its.length) return [];
+      // rec：那天 I/O 有記別的輸出量，尿量 0 才算真的 0（不是沒人記）
+      return io.days.map((d, i) => ({ ms: d.ms, partial: d.partial, v: its.reduce((n, it) => n + (it.vals[i] || 0), 0), rec: io.items.some((it) => it.kind === 'out' && it.vals[i]) }));
+    }
+    // 排便：生命徵象頁的「排便次數」（早上記昨天解了幾次，記在前一天）＋I/O 總表的「大便」量
+    function stoolDays() {
+      const by = new Map();
+      const at = (ms) => { if (!by.has(ms)) by.set(ms, { ms, n: null, amt: null }); return by.get(ms); };
+      for (const r of (M.vsx && M.vsx.stool) || []) at(r.day).n = r.n;
+      const io = M.io;
+      const it = io && io.items.find((x) => x.kind === 'out' && /大便|糞便|stool/i.test(x.name));
+      if (it) io.days.forEach((d, i) => { if (it.vals[i]) at(d.ms).amt = it.vals[i]; });
+      return [...by.values()].sort((a, b) => a.ms - b.ms);
+    }
+    // 胰島素：給藥紀錄裡今天的處方有 ATC A10A 的那幾種，有簽「已給」的那幾筆（畫在血糖列上方）
+    function insulinGiven() {
+      const meds = M.meds; if (!meds || !meds.recs) return [];
+      const ins = new Map((meds.today || []).filter((m) => (m.atc || []).some((c) => /^A10A/.test(c))).map((m) => [m.id, m]));
+      return meds.recs.filter((r) => r.given && ins.has(r.id)).map((r) => ({ t: r.at || r.ms, dose: r.dose, name: ins.get(r.id).name }));
+    }
+    // 刻度：放大時依這段時間的數值決定上下界（至少 minSpan，不超出 abs），固定時用臨床刻度
+    const zoomOn = () => ui.scale !== 'fixed';
+    function rangeOf(vals, fixed, minSpan, abs) {
+      const a = vals.filter(fin);
+      if (!zoomOn() || !a.length) return fixed;
+      let lo = Math.min(...a), hi = Math.max(...a);
+      const pad = Math.max((hi - lo) * 0.14, minSpan * 0.1);
+      lo -= pad; hi += pad;
+      if (hi - lo < minSpan) { const c = (hi + lo) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2; }
+      if (lo < abs[0]) { hi += abs[0] - lo; lo = abs[0]; }
+      if (hi > abs[1]) { lo -= hi - abs[1]; hi = abs[1]; }
+      return [Math.max(abs[0], lo), Math.min(abs[1], hi)];
+    }
+    function niceTicks(lo, hi, n) {
+      const span = hi - lo;
+      const step = [0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200].find((st) => span / st <= n) || 500;
+      const out = [];
+      for (let v = Math.ceil((lo + span * 0.06) / step) * step; v <= hi - span * 0.06; v += step) out.push(+v.toFixed(1));
+      return out;
+    }
     // 0 正常、1–4 低、單項 3 分或總分 5–6 中、≥ 7 高（NEWS2 的處置分級）
     const newsLv = (r) => (r.sc >= 7 ? 3 : r.sc >= 5 || r.max1 >= 3 ? 2 : r.sc >= 1 ? 1 : 0);
+    // 時間軸的高度：拖過就用拖的（記在這台電腦），沒拖過是視窗高的 58%
+    const tlHeight = () => Math.round(Math.max(140, Math.min(window.innerHeight - 160, ui.tlH || window.innerHeight * 0.58)));
     function drawTimeline() {
       const L = lanes();
-      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 50 }, { id: 'hr', h: 42 }, { id: 'rr', h: 26 }, { id: 'bp', h: 56 }, { id: 'sp', h: 34 }, { id: 'o2', h: 44 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
+      const GLU = gluPts(), GCS = (M.vsx && M.vsx.gcs) || [], UO = uoDays(), ST = stoolDays();
+      // h：最小高度；g：時間軸拉高時分到多少（生命徵象的列分得多，起伏才看得清楚）
+      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 46, g: 3 }, { id: 'hr', h: 38, g: 3 }, { id: 'rr', h: 26, g: 2 }, { id: 'bp', h: 54, g: 4 }, { id: 'sp', h: 32, g: 2 }, { id: 'o2', h: 44 },
+        GCS.length && { id: 'gcs', h: 22 }, GLU.length && { id: 'glu', h: 34, g: 2 },
+        { id: 'io', h: 38, g: 1 }, UO.length && { id: 'uo', h: 26, g: 1 }, ST.length && { id: 'st', h: 18 },
+        { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }].filter(Boolean);
       const AXIS_H = 20;
-      const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id));
-      const W = $('#tlPlot').clientWidth;
+      const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id)).map((r) => ({ ...r }));
+      const TLH = tlHeight();
+      const spare = TLH - AXIS_H - rows.reduce((n, r) => n + r.h, 0);
+      if (spare > 0 && !ui.compact) { const G = rows.reduce((n, r) => n + (r.g || 0), 0); rows.forEach((r) => { if (r.g) r.h += Math.floor((spare * r.g) / G); }); }
+      const tlEl = $('#tl');
+      tlEl.classList.toggle('folded', ui.vsFold); $('#tlSum').hidden = !ui.vsFold;
+      tlEl.style.maxHeight = ui.vsFold ? '' : TLH + 'px';
+      if (ui.vsFold) tlEl.style.height = '';
+      const W = $('#tlPlot').clientWidth || (ui.vsFold ? 600 : 0);
       if (!W) return;
       const NOW = now(), LAST = base();
       const t0 = NOW - ui.range * H, t1 = NOW + ui.range * H * 0.012;
@@ -5499,6 +5629,8 @@ const PNW_VIEW = (() => {
       const Y = {}; let y = 0;
       rows.forEach((r) => { Y[r.id] = { y, h: r.h }; y += r.h; });
       const bodyH = y, total = y + AXIS_H;
+      // grid 的 auto 列會被下方三欄分走高度；直接給定高度，超出才捲動
+      if (!ui.vsFold) tlEl.style.height = Math.min(TLH, total + 1) + 'px';
       const all = M.vitals || [];
       const vit = all.filter((v) => v.t >= t0 - 8 * H && v.t <= t1);
       const inWin = all.filter((v) => v.t >= t0 && v.t <= t1);
@@ -5541,6 +5673,12 @@ const PNW_VIEW = (() => {
         return o;
       };
       const axl = (yf, v) => { axS += `<text class="ax" x="${GUT - 3}" y="${f(yf(v) + 3.5)}" text-anchor="end">${v}</text>`; return ''; };
+      // 刻度字：固定刻度時用臨床的界線，放大時依範圍取整數間隔（列越高標越多）
+      const ticksFor = (row, yf, lo, hi, fixedTicks) => {
+        const list = zoomOn() ? niceTicks(lo, hi, Math.max(2, Math.floor(row.h / 24))) : fixedTicks;
+        list.filter((v) => v > lo && v < hi).forEach((v) => axl(yf, v));
+        return '';
+      };
       const dots = (pts, k, yv, val = (v) => v[k]) => pts.map((v) => { const sc = SEV[k](val(v)); return `<circle class="tl-dot s${sc}" cx="${f(x(v.t))}" cy="${f(yv(v))}" r="${[1.9, 2.8, 3.3, 4][sc]}"/>`; }).join('');
       const sevCls = (k, val) => (p) => 's' + SEV[k](val(p));
       // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
@@ -5574,35 +5712,39 @@ const PNW_VIEW = (() => {
         });
       }
       if (Y.t) {
-        const yt = scale(Y.t, 35, 40.5, 13, 4);
         const pts = vit.filter((v) => v.temp != null);
-        s += zones('temp', yt) + `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
+        const [lo, hi] = rangeOf(pts.map((v) => v.temp), [35, 40.5], 1.6, [30, 43]);
+        const yt = scale(Y.t, lo, hi, 13, 4);
+        s += zones('temp', yt) + (38 > lo && 38 < hi ? `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` : '') + ticksFor(Y.t, yt, lo, hi, [38, 36]);
         s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't') + dots(pts, 'temp', (v) => yt(v.temp));
         s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp));
         s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp), true);
       }
       if (Y.hr) {
-        const yh = scale(Y.hr, 40, 160, 8, 3);
         const pts = vit.filter((v) => v.hr != null);
-        s += zones('hr', yh) + axl(yh, 130) + axl(yh, 90) + axl(yh, 50);
+        const [lo, hi] = rangeOf(pts.map((v) => v.hr), [40, 160], 30, [20, 220]);
+        const yh = scale(Y.hr, lo, hi, 8, 3);
+        s += zones('hr', yh) + ticksFor(Y.hr, yh, lo, hi, [130, 90, 50]);
         s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '') + dots(pts, 'hr', (v) => yh(v.hr));
         s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, sevCls('hr', (v) => v.hr));
         s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 51 - v.hr, (v) => v.hr, sevCls('hr', (v) => v.hr), true);
       }
       if (Y.rr) {
-        const yr = scale(Y.rr, 4, 36, 4, 3);
         const pts = vit.filter((v) => v.rr != null);
-        s += zones('rr', yr) + axl(yr, 24) + axl(yr, 8);
+        const [lo, hi] = rangeOf(pts.map((v) => v.rr), [4, 36], 10, [0, 60]);
+        const yr = scale(Y.rr, lo, hi, 4, 3);
+        s += zones('rr', yr) + ticksFor(Y.rr, yr, lo, hi, [24, 8]);
         s += poly(pts.map((v) => [x(v.t), yr(v.rr)]), '') + dots(pts, 'rr', (v) => yr(v.rr));
         s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => v.rr - 24, (v) => v.rr, sevCls('rr', (v) => v.rr));
         s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => 9 - v.rr, (v) => v.rr, sevCls('rr', (v) => v.rr), true);
       }
       if (Y.bp) {
         // 收縮壓到舒張壓塗成一條帶子，上緣（收縮壓）是粗線、MAP 是虛線；MAP < 65 的點另外標紅
-        const yb = scale(Y.bp, 40, 200, 8, 3);
         const pts = vit.filter((v) => v.sys != null && v.dia != null);
-        s += zones('sys', yb) + axl(yb, 160) + axl(yb, 100) + axl(yb, 65);
-        s += `<line class="tl-thr map" x1="${GUT}" x2="${W}" y1="${f(yb(65))}" y2="${f(yb(65))}"/>`;
+        const [lo, hi] = rangeOf(pts.flatMap((v) => [v.sys, v.dia, mapOf(v)]), [40, 200], 50, [20, 260]);
+        const yb = scale(Y.bp, lo, hi, 8, 3);
+        s += zones('sys', yb) + ticksFor(Y.bp, yb, lo, hi, [160, 100, 65]);
+        if (65 > lo && 65 < hi) s += `<line class="tl-thr map" x1="${GUT}" x2="${W}" y1="${f(yb(65))}" y2="${f(yb(65))}"/>`;
         if (pts.length > 1) s += `<polygon class="tl-bprib" points="${pts.map((v) => `${f(x(v.t))},${f(yb(v.sys))}`).concat(pts.slice().reverse().map((v) => `${f(x(v.t))},${f(yb(v.dia))}`)).join(' ')}"/>`;
         pts.forEach((v) => { s += `<line class="tl-bp" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
         s += poly(pts.map((v) => [x(v.t), yb(mapOf(v))]), 'map') + poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
@@ -5612,9 +5754,10 @@ const PNW_VIEW = (() => {
         s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => Math.max(100.5 - v.sys, 65 - mapOf(v)), (v) => `${v.sys}/${v.dia}(${mapOf(v)})`, (v) => 's' + Math.max(SEV.sys(v.sys), mapOf(v) < 65 ? 3 : 0), true, 64);
       }
       if (Y.sp) {
-        const ysp = scale(Y.sp, 80, 100, 4, 4);
         const pts = vit.filter((v) => v.spo2 != null);
-        s += zones('spo2', ysp) + axl(ysp, 94) + axl(ysp, 88);
+        const [lo, hi] = rangeOf(pts.map((v) => v.spo2), [80, 100], 8, [50, 101]);
+        const ysp = scale(Y.sp, lo, hi, 4, 4);
+        s += zones('spo2', ysp) + ticksFor(Y.sp, ysp, lo, hi, [94, 88]);
         s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '') + dots(pts, 'spo2', (v) => ysp(v.spo2));
         s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 93.5 - v.spo2, (v) => v.spo2, sevCls('spo2', (v) => v.spo2), true);
       }
@@ -5666,6 +5809,60 @@ const PNW_VIEW = (() => {
           if (lx + tw <= oEdge && (w > tw * 0.6 || g.a > t0)) { olabs.push(`<text class="o2ord lab" x="${f(lx)}" y="${r.y + r.h - 4}">${esc(label)}</text>`); oEdge = lx - 3; }
         });
         s += olabs.join('');
+      }
+      if (Y.gcs) {
+        // GCS：每一筆到下一筆之間畫一段色條，數值有變才寫
+        const r = Y.gcs, yy = r.y + r.h - 5;
+        let lastEnd = -99, prev = '';
+        GCS.forEach((g, i) => {
+          const a = Math.max(g.t, t0), b = Math.min(i + 1 < GCS.length ? GCS[i + 1].t : NOW, t1);
+          const sv = gcsSev(g);
+          if (b > a) s += `<line class="tl-gcs s${sv}" x1="${f(x(a))}" x2="${f(x(b))}" y1="${yy}" y2="${yy}"/>`;
+          const txt = gcsTxt(g);
+          if (txt !== prev && g.t >= t0 && x(g.t) > lastEnd) { s += `<text class="gcs s${sv} lab" x="${f(Math.max(GUT + 2, x(g.t)))}" y="${yy - 4}">${esc(txt)}</text>`; lastEnd = x(g.t) + txt.length * 6 + 6; }
+          prev = txt;
+        });
+      }
+      if (Y.glu) {
+        const pts = GLU.filter((g) => g.t >= t0 - 8 * H && g.t <= t1);
+        const [lo, hi] = rangeOf(pts.map((g) => g.v), [40, 400], 80, [10, 700]);
+        const yg = scale(Y.glu, lo, hi, 9, 4);
+        for (const [a, b, sc] of [[-99, 70, 3], [180, 300, 1], [300, 9999, 2]]) { const ya = yg(b), yb2 = yg(a); if (yb2 - ya > 0.5) s += `<rect class="tl-z z${sc}" x="${GUT}" width="${W - GUT}" y="${f(ya)}" height="${f(yb2 - ya)}"/>`; }
+        ticksFor(Y.glu, yg, lo, hi, [300, 180, 70]);
+        s += poly(pts.map((g) => [x(g.t), yg(g.v)]), 'glu');
+        s += pts.map((g) => { const sc = gluSev(g.v); return `<circle class="tl-dot s${sc}" cx="${f(x(g.t))}" cy="${f(yg(g.v))}" r="${[2.2, 2.8, 3.3, 4][sc]}"><title>${md(g.t)} ${hm(g.t)} 血糖 ${g.v}${g.tag ? ' (' + esc(g.tag) + ')' : ''}（${g.src}）</title></circle>`; }).join('');
+        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => g.v - 250, (g) => g.v, (g) => 's' + gluSev(g.v));
+        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => 70 - g.v, (g) => g.v, () => 's3', true);
+        // 胰島素：列頂端的小三角形＋劑量
+        let lastIns = -99;
+        insulinGiven().filter((r) => r.t >= t0 && r.t <= t1).forEach((r) => {
+          const cx = x(r.t), y0 = Y.glu.y + 1;
+          s += `<path class="tl-ins" d="M${f(cx - 3.5)},${y0} L${f(cx + 3.5)},${y0} L${f(cx)},${y0 + 6} Z"><title>${md(r.t)} ${hm(r.t)} ${esc(r.name)} ${esc(r.dose)}</title></path>`;
+          if (cx - lastIns > 34) { s += `<text class="ins lab" x="${f(cx + 5)}" y="${y0 + 8}">${esc(String(r.dose).replace(/\s+/g, ''))}</text>`; lastIns = cx; }
+        });
+      }
+      if (Y.uo) {
+        // 尿量：每個護理日（08:00–隔日 07:59）一條，寫 mL；整天 < 400 mL 標紅（今天還沒結束的不判斷）
+        const r = Y.uo, baseY = r.y + r.h - 3, maxH = r.h - 14;
+        const top = Math.max(1500, ...UO.map((d) => d.v));
+        UO.forEach((d) => {
+          const a = Math.max(d.ms + 8 * H, t0), b = Math.min(d.ms + 32 * H, NOW);
+          if (b - a < 2 * H || (!d.v && (d.partial || !d.rec))) return;
+          const cx = (x(a) + x(b)) / 2, bw = Math.min(18, Math.max(5, (x(b) - x(a)) * 0.18)), hh = d.v ? Math.max(1, (d.v / top) * maxH) : 0;
+          const low = !d.partial && d.v < 400;
+          s += `<rect class="tl-uo ${low ? 'low' : ''}" x="${f(cx - bw / 2)}" y="${f(baseY - hh)}" width="${f(bw)}" height="${f(hh)}"><title>${md(d.ms)} 尿量 ${Math.round(d.v)} mL${d.partial ? '（今天到目前為止）' : ''}</title></rect>`;
+          if (x(b) - x(a) > 40) s += `<text class="uo ${low ? 'low' : ''}" x="${f(cx + bw / 2 + 4)}" y="${f(baseY - 1)}">${Math.round(d.v)}${d.partial ? '*' : ''}</text>`;
+        });
+      }
+      if (Y.st) {
+        const r = Y.st;
+        ST.forEach((d) => {
+          const a = Math.max(d.ms + 8 * H, t0), b = Math.min(d.ms + 32 * H, NOW);
+          if (b - a < 2 * H) return;
+          const parts = [d.n != null ? `${d.n} 次` : '', d.amt ? `${Math.round(d.amt)}` : ''].filter(Boolean);
+          if (!parts.length || x(b) - x(a) < 26) return;
+          s += `<text class="st ${d.n === 0 && !d.amt ? 'none' : ''}" x="${f((x(a) + x(b)) / 2)}" y="${r.y + r.h - 5}" text-anchor="middle">${esc(parts.join(' · '))}<title>${md(d.ms)} 排便${d.n != null ? ` ${d.n} 次` : ''}${d.amt ? `，I/O 大便 ${Math.round(d.amt)}` : ''}</title></text>`;
+        });
       }
       if (Y.io && M.io) {
         const r = Y.io, baseY = r.y + r.h - 3, maxH = r.h - 17;
@@ -5819,8 +6016,35 @@ const PNW_VIEW = (() => {
         abx: L.length ? L.map((a) => `<div><b>${esc(a.name)}</b><span class="s">${a.end != null ? '已停' : 'D' + dayNo(a.start)}</span></div>`).join('') : `<div><span class="s">${M.loading.has('abx') ? '抗生素載入中' : '無抗生素'}</span></div>`,
         cx: `<span class="n">培養</span><span class="v">${nPend}</span><span class="s">份未發</span>`,
       };
+      // 生命徵象頁的其他欄位、尿量、排便
+      if (GCS.length) {
+        const g = GCS[GCS.length - 1], sv2 = gcsSev(g), pg = GCS.slice().reverse().find((x) => gcsTxt(x) !== gcsTxt(g));
+        html.gcs = `<span class="n">GCS</span><span class="v sv${sv2}">${g.sum != null ? g.sum : esc(g.txt)}</span><span class="s" title="${pg ? `前一次不同：${esc(gcsTxt(pg))}（${md(pg.t)} ${hm(pg.t)}）` : ''}">${g.sum != null ? esc(g.txt) + ' · ' : ''}${md(g.t)} ${hm(g.t)}</span>`;
+      }
+      if (GLU.length) {
+        const g = GLU[GLU.length - 1], win = GLU.filter((x) => x.t >= t0).map((x) => x.v);
+        const today = GLU.filter((x) => x.t >= dayStart(NOW));
+        html.glu = `<span class="n">血糖</span><span class="v sv${gluSev(g.v)}">${g.v}</span><span class="s" title="${esc(today.map((x) => `${hm(x.t)} ${x.v}${x.tag ? '(' + x.tag + ')' : ''}`).join('、') || '今天還沒有血糖')}">${g.tag ? esc(g.tag) + ' ' : ''}${md(g.t) === md(NOW) ? '' : md(g.t) + ' '}${hm(g.t)}${win.length > 1 ? ` · ${Math.min(...win)}–${Math.max(...win)}` : ''}</span>`;
+      }
+      if (UO.length) {
+        const fullU = UO.filter((d) => !d.partial).pop(), partU = UO.filter((d) => d.partial).pop();
+        html.uo = `<span class="n">尿量</span>${fullU ? `<span class="v ${fullU.v < 400 ? 'sv3' : ''}">${Math.round(fullU.v)}</span><span class="s">mL · ${md(fullU.ms)}${partU ? ' · 今 ' + Math.round(partU.v) + '*' : ''}</span>` : `<span class="s">${partU ? '今 ' + Math.round(partU.v) + '*' : '無紀錄'}</span>`}`;
+      }
+      if (ST.length) {
+        const withN = ST.filter((d) => d.n != null || d.amt);
+        const lastD = withN[withN.length - 1];
+        let none = 0; for (let i = ST.length - 1; i >= 0 && ST[i].n === 0 && !ST[i].amt; i--) none++;
+        const lastPos = [...ST].reverse().find((d) => d.n > 0 || d.amt > 0);
+        html.st = `<span class="n">排便</span>${lastD ? `<span class="v">${lastD.n != null ? lastD.n : Math.round(lastD.amt)}</span><span class="s">${lastD.n != null ? `次${lastD.amt ? ` ${Math.round(lastD.amt)} mL` : ''}` : 'mL'} · ${md(lastD.ms)}${lastPos && lastPos !== lastD ? ` · 上次 ${md(lastPos.ms)}` : ''}</span>${none >= 3 ? `<span class="d big" title="連續 ${none} 天記錄 0 次">${none} 天未解</span>` : ''}` : dash}`;
+      }
       const rangeLabel = ui.range === 24 ? '近 24 小時' : `近 ${Math.round(ui.range / 24)} 天`;
-      const legTitle = { news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '上面色條：護理紀錄的實際給氧（SpO₂ 紀錄的供氧設備、FiO₂、流量；沒勾設備時用當時的給氧醫囑補），沒填視為 room air，越深支持越重。下面細線：當時有效的給氧醫囑（虛線是只有 PRN）' };
+      if (ui.vsFold) {
+        // 收合：只留一行最新數值
+        const ids = ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2', 'gcs', 'glu', 'uo', 'st'].filter((id) => html[id]);
+        $('#tlSum').innerHTML = ids.map((id) => `<span class="si">${html[id]}</span>`).join('') + (M.vitalsNote ? '<span class="t">（生命徵象僅近 2 天）</span>' : '');
+        return;
+      }
+      const legTitle = { gcs: '昏迷指數（生命徵象頁）。總分 ≤ 8 紅、9–12 橘、13–14 黃；V 是 T（插管）時沒有總分', glu: '血糖：生命徵象頁的血糖欄＋檢驗的血糖機。< 70 紅、180–300 黃、> 300 橘；上方紫色三角形是有簽「已給」的胰島素', uo: 'I/O 總表的尿量，每個護理日（08:00–隔日 07:59）一條；整天 < 400 mL 標紅，* 是今天到目前為止', st: '排便次數（生命徵象頁，早上記昨天的）與 I/O 總表的大便量', news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '上面色條：護理紀錄的實際給氧（SpO₂ 紀錄的供氧設備、FiO₂、流量；沒勾設備時用當時的給氧醫囑補），沒填視為 room air，越深支持越重。下面細線：當時有效的給氧醫囑（虛線是只有 PRN）' };
       $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : ['t', 'bp', 'o2'].includes(r.id) ? 'wrap' : ''} ${PIN != null && ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px"${legTitle[r.id] ? ` title="${legTitle[r.id]}"` : ''}>${html[r.id]}</div>`).join('')
         + `<div class="tl-leg axis" style="height:${AXIS_H}px"><span ${M.vitalsNote ? `class="lim" title="多天的生命徵象查詢失敗（${esc(M.vitalsNote)}），目前只有近 2 天左右的數值"` : ''}>${rangeLabel}${M.vitalsNote ? '（生命徵象僅近 2 天）' : ''}</span>${PIN != null ? `<button class="linkbtn" type="button" id="btnUnpin" title="回到顯示最後一筆">已選 ${md(PIN)} ${hm(PIN)} · 取消</button>` : '<span title="點圖上的時間點，圖例和插入的 V/S 會改用那個時間的數值">點圖可選時間點</span>'}</div>`;
       if (ui.dayHi) highlightDay(ui.dayHi);
@@ -5867,7 +6091,38 @@ const PNW_VIEW = (() => {
       h += rows.length ? `<ul>${rows.join('')}</ul>` : (M.loading.has('orders') ? '' : '<p class="note">這段時間沒有新的醫囑、PRN 給藥或報告。</p>');
       h += secClose;
 
-      // 目前用藥
+      // 目前用藥：每一列底下是昨天與今天的給藥紀錄（和 HIS 給藥紀錄頁同一份資料）
+      // 排定的時段來自處方的 Pattern；有簽的格子：✓ 已給（滑鼠停上去看實際簽的時間與劑量）、黃底是沒給與原因；
+      // 時段過了一小時還沒簽是紅底「?」，還沒到的是空框。PRN 只列有簽的
+      const marOf = (m) => {
+        const meds = M.meds;
+        if (!meds || !meds.recs || !m || !m.id) return '';
+        const prn = /PRN|STAT|^ST$|ONCE|AS ?ORDER/i.test(m.freq || '');
+        const t0d = dayStart(now());
+        const day = (d, label) => {
+          const recs = meds.recs.filter((r) => r.id === m.id && r.day === d);
+          const hours = ((meds.sched || []).find((x) => x.id === m.id && x.day === d) || { hours: [] }).hours;
+          if (!recs.length && !hours.length) return '';
+          const slots = new Map(hours.map((h) => [h, []]));
+          for (const r of recs) { const h = new Date(r.ms).getHours(); if (!slots.has(h)) slots.set(h, []); slots.get(h).push(r); }
+          const chips = [...slots].sort((a, b) => a[0] - b[0]).map(([h, rs]) => {
+            const slot = d + h * H;
+            if (!rs.length) {
+              if (prn) return '';
+              return slot + H < now() ? `<span class="mk miss" title="排定 ${pad2(h)}:00，到現在還沒有簽">${pad2(h)}?</span>` : `<span class="mk plan" title="排定 ${pad2(h)}:00">${pad2(h)}</span>`;
+            }
+            return rs.map((r) => {
+              const tip = [`${prn ? '' : `排定 ${pad2(h)}:00 · `}${r.at ? '簽 ' + md(r.at) + ' ' + hm(r.at) : ''}`, r.given ? `已給 ${r.dose}` : `沒給：${r.reason}`, r.remark ? '備註：' + r.remark : ''].filter(Boolean).join('\n');
+              const tm = prn && r.at ? hm(r.at) : pad2(h);
+              return r.given ? `<span class="mk ${prn ? 'prn' : 'ok'}" title="${esc(tip)}">${tm}✓</span>` : `<span class="mk no" title="${esc(tip)}">${tm} ${esc(r.reason.length > 4 ? r.reason.slice(0, 4) + '…' : r.reason)}</span>`;
+            }).join('');
+          }).join('');
+          return chips ? `<span class="md">${label}</span>${chips}` : '';
+        };
+        const html = day(t0d - DAY, '昨') + day(t0d, '今');
+        return html ? `<div class="mar">${html}</div>` : (prn ? '<div class="mar"><span class="none">昨天、今天沒有給</span></div>' : '');
+      };
+      const selfTag = (m) => (m && m.self ? '<span class="tag self" title="自備藥：病人自己帶來的藥（藥師沒有核對）">自備</span>' : '');
       const abxList = M.abx || [];
       // 已停的：近 10 天直接列，更早的收在「更早已停」裡；[Abx] 插入鈕帶整個住院期間
       const live = abxList.filter((a) => a.end == null);
@@ -5876,11 +6131,15 @@ const PNW_VIEW = (() => {
       const abxLine = abxLineOf;
       const abxBlock = () => [...endedAll, ...live].sort((a, b) => a.start - b.start).map(abxLine).join('\n');
       const meds = ((M.meds && M.meds.today) || []).filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
-      h += secOpen('meds', '目前用藥', `<span class="meta">${live.length + meds.length} 項 · 今日給藥紀錄</span><span class="sp"></span>${abxList.length ? insBtn(abxBlock, '[Abx] 全部日程', 'Abx') : ''}`);
+      const nSelf = meds.filter((m) => m.self).length;
+      h += secOpen('meds', '目前用藥', `<span class="meta">${live.length + meds.length} 項${nSelf ? ` · 自備 ${nSelf}` : ''} · 昨天與今天的給藥紀錄</span><span class="sp"></span>${abxList.length ? insBtn(abxBlock, '[Abx] 全部日程', 'Abx') : ''}`);
       h += stateNote('abx', '抗生素') + stateNote('meds', '用藥');
       if (abxList.length) {
         h += '<div class="grp">抗感染</div><ul>';
-        h += live.map((a) => `<li class="row"><span class="tag day">D${dayNo(a.start)}</span><span class="main"><b>${esc(a.name)}</b> <span class="dose">${esc(a.dose)}</span></span><span class="sub">${md(a.start)} 起${a.start > dayStart(B) ? '<i class="dot-new" title="上一篇之後才開始"></i>' : ''}</span>${insBtn(abxLine(a), a.name)}</li>`).join('');
+        // 抗生素來自藥歷；給藥紀錄用學名（或商品名）對回今天的處方
+        const todayAll = (M.meds && M.meds.today) || [];
+        const medOfAbx = (a) => todayAll.find((m) => (drugKey(m.generic) && drugKey(m.generic) === drugKey(a.generic)) || drugKey(m.name.replace(/^[^A-Za-z]+/, '')) === drugKey(a.name));
+        h += live.map((a) => { const m = medOfAbx(a); return `<li class="row"><span class="tag day">D${dayNo(a.start)}</span><span class="main"><b>${esc(a.name)}</b> <span class="dose">${esc(a.dose)}</span>${marOf(m)}</span><span class="sub">${md(a.start)} 起${a.start > dayStart(B) ? '<i class="dot-new" title="上一篇之後才開始"></i>' : ''}</span>${insBtn(abxLine(a), a.name)}</li>`; }).join('');
         const endedRow = (a) => `<li class="row"><span class="tag">已停</span><span class="main dose">${esc(a.name)} ${esc(a.dose)}</span><span class="sub">${md(a.start)}–${md(a.end)}</span>${insBtn(abxLine(a), a.name)}</li>`;
         h += ended.map(endedRow).join('');
         h += '</ul>';
@@ -5893,7 +6152,7 @@ const PNW_VIEW = (() => {
         const isNew = m.start && m.start > B;
         const n = ((M.meds && M.meds.given) || []).filter((x) => x.id === m.id && x.ms > B).length;
         const line = `${m.name} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ');
-        return `<li class="row">${isNew ? '<span class="tag new">新增</span>' : ''}${isPrn(m) ? `<span class="tag ${n ? 'prn' : ''}">給 ${n} 次</span>` : ''}<span class="main"><b>${esc(m.name)}</b> <span class="dose">${esc(m.dose)} ${esc(m.route)} ${esc(m.freq)}</span></span><span class="sub">${m.start ? md(m.start) + ' 起' : ''}</span>${insBtn(line, m.name)}</li>`;
+        return `<li class="row">${isNew ? '<span class="tag new">新增</span>' : ''}${selfTag(m)}${isPrn(m) ? `<span class="tag ${n ? 'prn' : ''}">給 ${n} 次</span>` : ''}<span class="main"><b>${esc(m.name.replace(/^\s*\[自備藥\]\s*/, ''))}</b> <span class="dose">${esc(m.dose)} ${esc(m.route)} ${esc(m.freq)}</span>${marOf(m)}</span><span class="sub">${m.start ? md(m.start) + ' 起' : ''}</span>${insBtn(line, m.name)}</li>`;
       };
       for (const [g, list] of groups) h += `<div class="grp">${esc(g)}</div><ul>${list.map(medRow).join('')}</ul>`;
       const prnList = meds.filter(isPrn);
@@ -6245,6 +6504,8 @@ const PNW_VIEW = (() => {
       const lp = t.closest('[data-labpage]');
       if (lp) { ui.labPage = Math.max(0, ui.labPage + (+lp.dataset.labpage)); renderCol2(); return; }
       if (t.closest('#btnCompact')) { ui.compact = !ui.compact; $('#btnCompact').setAttribute('aria-pressed', String(ui.compact)); drawTimeline(); return; }
+      if (t.closest('#btnVs')) { ui.vsFold = !ui.vsFold; pset('vsFold', ui.vsFold); syncBar(); drawTimeline(); return; }
+      if (t.closest('#btnScale')) { ui.scale = zoomOn() ? 'fixed' : 'zoom'; pset('tlScale', ui.scale); syncBar(); drawTimeline(); return; }
       const fb = t.closest('[data-fold]');
       if (fb) {
         const key = fb.dataset.fold; fold[key] = !fold[key]; pset('fold', fold);
@@ -6306,6 +6567,85 @@ const PNW_VIEW = (() => {
       ck.closest('tr').classList.toggle('off', !ck.checked);
     });
     $('#btnCompact').setAttribute('aria-pressed', String(ui.compact));
+    function syncBar() {
+      $('#btnVs').setAttribute('aria-pressed', String(!ui.vsFold));
+      $('#btnScale').setAttribute('aria-pressed', String(zoomOn()));
+      $('#btnScale').hidden = ui.vsFold; $('#btnCompact').hidden = ui.vsFold;
+    }
+    syncBar();
+
+    /* ---------- 拖曳分隔 ---------- */
+    // 共用：按下後用 pointer capture 追蹤（滑鼠移到 HIS 頁面上也收得到），每個畫格最多更新一次；雙擊回到預設
+    function dragger(el, { start, move, end, reset }) {
+      let st = null, raf = 0, last = null;
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        st = start(e); el.classList.add('drag'); dock.classList.add('dragging');
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!st) return;
+        last = e;
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (st && last) move(st, last); });
+      });
+      const stop = (e) => {
+        if (!st) return;
+        cancelAnimationFrame(raf); raf = 0;
+        move(st, e); end(st);
+        st = null; el.classList.remove('drag'); dock.classList.remove('dragging');
+      };
+      el.addEventListener('pointerup', stop);
+      el.addEventListener('pointercancel', stop);
+      el.addEventListener('dblclick', () => reset());
+    }
+    // 工作畫面左緣：寬度（page.js 負責把 HIS 的表單讓開）
+    dragger($('#splitDock'), {
+      start: () => ({}),
+      move: (st, e) => { st.w = window.innerWidth - e.clientX; if (hooks.setDockW) hooks.setDockW(st.w, false); },
+      end: (st) => { if (hooks.setDockW && st.w) hooks.setDockW(st.w, true); },
+      reset: () => { if (hooks.setDockW) hooks.setDockW(0, true); },
+    });
+    // 時間軸與下方三欄之間：時間軸的高度
+    dragger($('#splitH'), {
+      start: (e) => ({ y: e.clientY, h: ui.vsFold ? tlHeight() : $('#tl').getBoundingClientRect().height }),
+      move: (st, e) => {
+        if (ui.vsFold) return;
+        ui.tlH = Math.max(140, Math.min(window.innerHeight - 160, st.h + e.clientY - st.y));
+        drawTimeline();
+      },
+      end: () => { if (ui.vsFold) { ui.vsFold = false; pset('vsFold', false); syncBar(); drawTimeline(); return; } pset('tlH', ui.tlH); },
+      reset: () => { ui.tlH = 0; pset('tlH', 0); drawTimeline(); },
+    });
+    // 三欄之間：欄寬（記成比例，視窗寬度變了也合用）
+    const ref = $('#ref');
+    const DEF_COLS = [0.93, 1.07, 1];
+    function applyCols() {
+      const c = Array.isArray(ui.cols) && ui.cols.length === 3 && ui.cols.every((v) => v > 0) ? ui.cols : DEF_COLS;
+      ref.style.setProperty('--cols', `minmax(0, ${c[0]}fr) 8px minmax(0, ${c[1]}fr) 8px minmax(0, ${c[2]}fr)`);
+    }
+    applyCols();
+    $$('.split-v').forEach((el) => dragger(el, {
+      start: (e) => ({ x: e.clientX, i: +el.dataset.split, w: ['#col1', '#col2', '#col3'].map((q) => $(q).getBoundingClientRect().width) }),
+      move: (st, e) => {
+        const w = st.w.slice(), i = st.i, MIN = 220;
+        let dx = e.clientX - st.x;
+        dx = Math.max(MIN - w[i], Math.min(w[i + 1] - MIN, dx));
+        w[i] += dx; w[i + 1] -= dx;
+        const tot = w[0] + w[1] + w[2];
+        ui.cols = w.map((v) => +(v / tot * 3).toFixed(3));
+        applyCols();
+      },
+      end: () => { pset('cols', ui.cols); renderCol2(); },
+      reset: () => { ui.cols = null; pset('cols', null); applyCols(); renderCol2(); },
+    }));
+    // Lab 表能放幾個抽血日看欄寬：欄寬變了（拖分隔、拖工作畫面寬度）就重畫
+    let labW = 0, labTimer = 0;
+    new ResizeObserver(() => {
+      const w = $('#col2').clientWidth;
+      if (!w || Math.abs(w - labW) < 20) return;
+      labW = w; clearTimeout(labTimer); labTimer = setTimeout(() => { try { renderCol2(); } catch (e) { /* 下次 render 再畫 */ } }, 120);
+    }).observe($('#col2'));
     $('#btnReopen').addEventListener('click', () => hooks.hide(false));
     $('#baseSel').addEventListener('change', (e) => hooks.setBase(+e.target.value));
     $('#col2').addEventListener('mouseover', (e) => { const c = e.target.closest('[data-day]'); highlightDay(c ? +c.dataset.day : null); });
@@ -6457,7 +6797,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   root.innerHTML = `<style>${PNW_CSS}</style>${PNW_VIEW.SHELL}`;
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
-  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
+  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], vsx: null, io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
   // 檢驗帳本（報告頁×未發送檢驗進度×醫囑，以檢體單號對帳）。未發送頁或醫囑沒載入時給 null，帳本就不判斷 pending／not collected
   M.ledger = () => {
     const ok = (k) => !M.loading.has(k) && !M.err[k];
@@ -6467,8 +6807,14 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   let hidden = pref('hidden', '0') === '1';
 
   /* ---------- 版面 ---------- */
+  // 工作畫面的寬度：拖左緣可以改（記在這台電腦），沒拖過就是「視窗寬 − 700」限制在 700–1240
+  const dockW = () => {
+    const want = +pref('dockW', '0');
+    if (want > 0) return Math.round(Math.max(480, Math.min(window.innerWidth - 320, want)));
+    return Math.max(700, Math.min(1240, window.innerWidth - 700));
+  };
   function layout() {
-    const w = Math.max(700, Math.min(1240, window.innerWidth - 700));
+    const w = dockW();
     host.style.setProperty('--dock-w', w + 'px');
     document.documentElement.style.setProperty('--pnw-w', hidden ? '0px' : w + 'px');
     root.getElementById('dock').classList.toggle('narrow', w < 1080);
@@ -7442,10 +7788,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
         M.vitalsCheck = `${hit}/${cmp.length}`;
         if (cmp.length >= 2 && hit / cmp.length < 0.5) { note = `多天查詢回來的數值和這位病人近兩天的紀錄對不上（${hit}/${cmp.length}），已捨棄`; multi = null; }
       }
-      if (multi) return { vitals: multi.vitals, weights: multi.weights, note: '' };
-      if (outer) return { vitals: outer, weights: [], note: note || '多天查詢失敗' };
+      if (multi) return { vitals: multi.vitals, weights: multi.weights, extra: multi.extra || null, note: '' };
+      if (outer) return { vitals: outer, weights: [], extra: null, note: note || '多天查詢失敗' };
       throw new Error(note || '生命徵象抓取失敗');
-    }, (v) => { M.vitals = v.vitals; M.weights = v.weights; M.vitalsNote = v.note || ''; if (v.note) console.warn('[pn-workspace] 生命徵象只有近 2 天：', v.note); }),
+    }, (v) => { M.vitals = v.vitals; M.weights = v.weights; M.vsx = v.extra; M.vitalsNote = v.note || ''; if (v.note) console.warn('[pn-workspace] 生命徵象只有近 2 天：', v.note); }),
     io: () => part('io', () => S.io(span.vit), (v) => { M.io = v; }),
     labs: () => part('labs', () => S.labs(span.lab, { pathoDays: span.patho }), (v) => { M.labs = v; M.micro = v.micro; }),
     pending: () => part('pending', S.pending, (v) => { M.pending = v; }),
@@ -7457,7 +7803,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     pacsList: () => part('pacsList', () => S.pacsList(30), (v) => { M.pacsList = v; }),
     tubes: () => part('tubes', S.tubes, (v) => { M.tubes = v; }),
     diet: () => part('diet', S.diet, (v) => { M.diet = v; }),
-    meds: () => part('meds', () => S.mar(fin(M.base) ? M.base : (+new Date()) - DAY), (v) => { M.meds = v; }),
+    // 給藥紀錄至少抓昨天和今天（用藥清單每一列要畫兩天的給藥格）
+    meds: () => part('meds', () => S.mar(Math.min(fin(M.base) ? M.base : (+new Date()), (+new Date()) - DAY)), (v) => { M.meds = v; }),
   };
   async function load() {
     loadSeq++;
@@ -7485,6 +7832,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     needVitals: (days) => need('vit', days, ['tpr', 'io'], '生命徵象與 I/O'),
     needLabs: (days) => need('lab', days, ['labs'], '檢驗'),
     hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); fitAll(); },
+    // 拖工作畫面左緣：w 是新的寬度（px），0 表示回到預設；done＝放開滑鼠
+    setDockW: (w, done) => { setPref('dockW', String(w ? Math.round(w) : 0)); layout(); if (done) fitAll(); },
     toggleList: () => { const off = document.documentElement.classList.contains('pnw-nolist'); listMode = off ? 'show' : 'hide'; layout(); },
     setBase: (ms) => {
       M.base = ms; view.render();

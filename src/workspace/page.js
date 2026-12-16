@@ -51,7 +51,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   root.innerHTML = `<style>${PNW_CSS}</style>${PNW_VIEW.SHELL}`;
   document.documentElement.appendChild(host);       // 放在 <form> 外面，postback 不會帶到
 
-  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
+  const M = { now: (+new Date()), base: NaN, P, notes: [], vitals: [], weights: [], vsx: null, io: null, abx: [], meds: null, diet: [], orders: null, labs: null, micro: [], pending: [], pacs: [], nursing: [], handoff: null, tubes: [], err: {}, loading: new Set() };
   // 檢驗帳本（報告頁×未發送檢驗進度×醫囑，以檢體單號對帳）。未發送頁或醫囑沒載入時給 null，帳本就不判斷 pending／not collected
   M.ledger = () => {
     const ok = (k) => !M.loading.has(k) && !M.err[k];
@@ -61,8 +61,14 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   let hidden = pref('hidden', '0') === '1';
 
   /* ---------- 版面 ---------- */
+  // 工作畫面的寬度：拖左緣可以改（記在這台電腦），沒拖過就是「視窗寬 − 700」限制在 700–1240
+  const dockW = () => {
+    const want = +pref('dockW', '0');
+    if (want > 0) return Math.round(Math.max(480, Math.min(window.innerWidth - 320, want)));
+    return Math.max(700, Math.min(1240, window.innerWidth - 700));
+  };
   function layout() {
-    const w = Math.max(700, Math.min(1240, window.innerWidth - 700));
+    const w = dockW();
     host.style.setProperty('--dock-w', w + 'px');
     document.documentElement.style.setProperty('--pnw-w', hidden ? '0px' : w + 'px');
     root.getElementById('dock').classList.toggle('narrow', w < 1080);
@@ -1036,10 +1042,10 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
         M.vitalsCheck = `${hit}/${cmp.length}`;
         if (cmp.length >= 2 && hit / cmp.length < 0.5) { note = `多天查詢回來的數值和這位病人近兩天的紀錄對不上（${hit}/${cmp.length}），已捨棄`; multi = null; }
       }
-      if (multi) return { vitals: multi.vitals, weights: multi.weights, note: '' };
-      if (outer) return { vitals: outer, weights: [], note: note || '多天查詢失敗' };
+      if (multi) return { vitals: multi.vitals, weights: multi.weights, extra: multi.extra || null, note: '' };
+      if (outer) return { vitals: outer, weights: [], extra: null, note: note || '多天查詢失敗' };
       throw new Error(note || '生命徵象抓取失敗');
-    }, (v) => { M.vitals = v.vitals; M.weights = v.weights; M.vitalsNote = v.note || ''; if (v.note) console.warn('[pn-workspace] 生命徵象只有近 2 天：', v.note); }),
+    }, (v) => { M.vitals = v.vitals; M.weights = v.weights; M.vsx = v.extra; M.vitalsNote = v.note || ''; if (v.note) console.warn('[pn-workspace] 生命徵象只有近 2 天：', v.note); }),
     io: () => part('io', () => S.io(span.vit), (v) => { M.io = v; }),
     labs: () => part('labs', () => S.labs(span.lab, { pathoDays: span.patho }), (v) => { M.labs = v; M.micro = v.micro; }),
     pending: () => part('pending', S.pending, (v) => { M.pending = v; }),
@@ -1051,7 +1057,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     pacsList: () => part('pacsList', () => S.pacsList(30), (v) => { M.pacsList = v; }),
     tubes: () => part('tubes', S.tubes, (v) => { M.tubes = v; }),
     diet: () => part('diet', S.diet, (v) => { M.diet = v; }),
-    meds: () => part('meds', () => S.mar(fin(M.base) ? M.base : (+new Date()) - DAY), (v) => { M.meds = v; }),
+    // 給藥紀錄至少抓昨天和今天（用藥清單每一列要畫兩天的給藥格）
+    meds: () => part('meds', () => S.mar(Math.min(fin(M.base) ? M.base : (+new Date()), (+new Date()) - DAY)), (v) => { M.meds = v; }),
   };
   async function load() {
     loadSeq++;
@@ -1079,6 +1086,8 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     needVitals: (days) => need('vit', days, ['tpr', 'io'], '生命徵象與 I/O'),
     needLabs: (days) => need('lab', days, ['labs'], '檢驗'),
     hide: (v) => { hidden = v; setPref('hidden', v ? '1' : '0'); layout(); fitAll(); },
+    // 拖工作畫面左緣：w 是新的寬度（px），0 表示回到預設；done＝放開滑鼠
+    setDockW: (w, done) => { setPref('dockW', String(w ? Math.round(w) : 0)); layout(); if (done) fitAll(); },
     toggleList: () => { const off = document.documentElement.classList.contains('pnw-nolist'); listMode = off ? 'show' : 'hide'; layout(); },
     setBase: (ms) => {
       M.base = ms; view.render();

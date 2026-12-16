@@ -23,11 +23,14 @@ const PNW_VIEW = (() => {
   const SHELL = `${SPRITE}
 <button class="reopen" type="button" id="btnReopen" hidden>工作畫面</button>
 <div class="dock" id="dock">
+  <div class="split-dock" id="splitDock" title="拖曳調整工作畫面的寬度；雙擊回到預設"></div>
   <div class="bar">
     <b id="barBed"></b><span class="iso" id="barIso" hidden></span><span class="dim" id="barWho"></span>
     <label class="dim" for="baseSel">上一篇</label><select id="baseSel" title="「自上一篇以來」要從哪一篇 note 算起"></select>
     <div class="seg" role="group" aria-label="時間軸範圍"><button type="button" data-range="24">24h</button><button type="button" data-range="72" aria-pressed="true">3 天</button><button type="button" data-range="168">7 天</button><button type="button" data-range="custom" title="自己指定時間軸要看幾天">自訂</button></div>
     <label class="range-n" id="rangeBox" hidden><input type="number" id="rangeDays" min="1" max="60" step="1" value="14" aria-label="時間軸天數"> 天</label>
+    <button class="bar-btn" type="button" id="btnVs" aria-pressed="true" title="生命徵象：展開或收合整個時間軸（收合時只留一行最新數值）">${icon('chev')}<span class="t">生命徵象</span></button>
+    <button class="bar-btn" type="button" id="btnScale" aria-pressed="true" title="放大：各列刻度依這段時間的數值放大，起伏看得清楚；關掉回到固定的臨床刻度（跨天、跨病人比較嚴重度用）">${icon('rows')}<span class="t">放大</span></button>
     <button class="bar-btn" type="button" id="btnCompact" aria-pressed="false" title="精簡：時間軸只留體溫、抗生素、培養">${icon('rows')}<span class="t">精簡</span></button>
     <button class="bar-btn primary" type="button" id="btnFill" title="一鍵帶入：把 V/S、上一篇之後的新 Lab、影像、培養與病原檢驗、管路放進這篇 note 對應的地方。只填空的地方、只加不刪；V/S 那一段如果全是舊數值會換成新的。不會存檔。">${icon('insert')}帶入</button>
     <button class="bar-btn" type="button" id="btnFit" aria-pressed="true" title="展開欄位：PAP 的診斷、Assessment、Plan 依內容自動拉高，不用在小格子裡捲；空的 Brief Summary of yesterday 收成一行，點進去才展開">${icon('rows')}<span class="t">展開</span></button>
@@ -38,11 +41,13 @@ const PNW_VIEW = (() => {
     <button class="bar-btn" type="button" id="btnHide" title="收起：收起工作畫面，回到 HIS 原本的版面">${icon('close')}<span class="t">收起</span></button>
   </div>
   <div class="ctx" id="ctx" hidden></div>
-  <section class="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
+  <section class="tl" id="tl" aria-label="生命徵象、I/O、抗生素與培養的共同時間軸">
+    <div class="tl-sum" id="tlSum" hidden></div>
     <div class="tl-legend" id="tlLegend"></div>
     <div class="tl-plot" id="tlPlot"><svg id="tlSvg" role="img" aria-label="時間軸圖"></svg><div class="tl-read" id="tlRead" hidden></div></div>
   </section>
-  <div class="ref"><div class="col col1" id="col1"></div><div class="col col2" id="col2"></div><div class="col col3" id="col3"></div></div>
+  <div class="split-h" id="splitH" role="separator" aria-orientation="horizontal" title="上下拖曳調整時間軸的高度；雙擊回到預設"></div>
+  <div class="ref" id="ref"><div class="col col1" id="col1"></div><div class="split-v" data-split="0" role="separator" aria-orientation="vertical" title="左右拖曳調整欄寬；雙擊回到預設"></div><div class="col col2" id="col2"></div><div class="split-v" data-split="1" role="separator" aria-orientation="vertical" title="左右拖曳調整欄寬；雙擊回到預設"></div><div class="col col3" id="col3"></div></div>
 </div>`;
 
   const ATC = { J: '抗感染', C: '心血管', A: '腸胃與代謝', B: '血液與輸液', N: '神經與止痛', R: '呼吸', H: '荷爾蒙', L: '抗腫瘤與免疫', M: '肌肉骨骼', S: '眼耳', D: '皮膚', G: '泌尿生殖', P: '抗寄生蟲', V: '其他' };
@@ -75,6 +80,8 @@ const PNW_VIEW = (() => {
     const pget = (k, d) => { try { const v = localStorage.getItem('pnw.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
     const pset = (k, v) => { try { localStorage.setItem('pnw.' + k, JSON.stringify(v)); } catch (e) { /* 只是記不住 */ } };
     const fold = Object.assign({ since: true, nursing: true, handoff: true }, pget('fold', {}));
+    // 版面：時間軸高度（0＝預設，視窗高的 58%）、生命徵象收合、刻度放大、三欄的比例
+    ui.tlH = +pget('tlH', 0) || 0; ui.vsFold = !!pget('vsFold', false); ui.scale = pget('tlScale', 'zoom'); ui.cols = pget('cols', null);
     const labHide = new Set(pget('labHide', ['eGFR']));
     const secOpen = (key, title, head, cls) => `<section class="sec ${cls || ''} ${fold[key] ? 'folded' : ''}" data-sec="${key}"><div class="sec-h"><button class="fold" type="button" data-fold="${key}" aria-expanded="${!fold[key]}" title="展開或收合「${esc(title)}」" aria-label="展開或收合「${esc(title)}」">${icon('chev')}</button><h2>${esc(title)}</h2>${head || ''}</div><div class="sec-b">`;
     const secClose = '</div></section>';
@@ -269,14 +276,97 @@ const PNW_VIEW = (() => {
       }
       return out;
     }
+    /* ---------- 生命徵象頁的其他欄位、I/O 的尿量與大便 ---------- */
+    // 血糖：生命徵象頁的血糖欄（PatCondition@BloodSugar）＋檢驗報告裡血糖機（科室 PO）的 Sugar(One touch)，同一次（30 分鐘內同一個值）只留一筆
+    let gluCache = null;
+    function gluPts() {
+      const vx = (M.vsx && M.vsx.glu) || [], sp = (M.labs && M.labs.specimens) || [];
+      if (gluCache && gluCache.vx === vx && gluCache.sp === sp) return gluCache.list;
+      const list = vx.map((g) => ({ t: g.t, v: g.v, tag: g.tag, src: '護理' }));
+      for (const x of sp) {
+        if (x.dept !== 'PO' || !fin(x.t)) continue;
+        for (const it of x.items) {
+          if (!/sugar|glucose/i.test(it.name)) continue;
+          const v = parseFloat(String(it.val).replace(/^[<>]=?/, ''));
+          if (!fin(v)) continue;
+          if (list.some((g) => Math.abs(g.t - x.t) <= 30 * 60000 && Math.abs(g.v - v) < 1)) continue;
+          list.push({ t: x.t, v, tag: '', src: '血糖機' });
+        }
+      }
+      list.sort((a, b) => a.t - b.t);
+      gluCache = { vx, sp, list };
+      return list;
+    }
+    const gluSev = (v) => (v < 70 ? 3 : v > 300 ? 2 : v > 180 ? 1 : 0);
+    // GCS：E/V/M 有一項變了才算新的一段；總分 ≤ 8 紅、9–12 橘、13–14 黃（V 是 T、E、A 時沒有總分，用 E＋M 判斷：≤ 6 紅、≤ 8 橘、≤ 9 黃）
+    const gcsSev = (g) => { if (g.sum != null) return g.sum <= 8 ? 3 : g.sum <= 12 ? 2 : g.sum <= 14 ? 1 : 0; const em = (g.e || 0) + (g.m || 0); return em <= 6 ? 3 : em <= 8 ? 2 : em <= 9 ? 1 : 0; };
+    const gcsTxt = (g) => (g.sum != null ? `${g.sum} ${g.txt}` : g.txt);
+    // 尿量：I/O 總表的「尿液」這類項目（每個護理日一個總量）。名稱有尿、但不是尿管沖洗／膀胱灌洗
+    function uoDays() {
+      const io = M.io; if (!io || !io.days.length) return [];
+      const its = io.items.filter((it) => it.kind === 'out' && /尿/.test(it.name) && !/沖洗|灌洗|irrigat/i.test(it.name));
+      if (!its.length) return [];
+      // rec：那天 I/O 有記別的輸出量，尿量 0 才算真的 0（不是沒人記）
+      return io.days.map((d, i) => ({ ms: d.ms, partial: d.partial, v: its.reduce((n, it) => n + (it.vals[i] || 0), 0), rec: io.items.some((it) => it.kind === 'out' && it.vals[i]) }));
+    }
+    // 排便：生命徵象頁的「排便次數」（早上記昨天解了幾次，記在前一天）＋I/O 總表的「大便」量
+    function stoolDays() {
+      const by = new Map();
+      const at = (ms) => { if (!by.has(ms)) by.set(ms, { ms, n: null, amt: null }); return by.get(ms); };
+      for (const r of (M.vsx && M.vsx.stool) || []) at(r.day).n = r.n;
+      const io = M.io;
+      const it = io && io.items.find((x) => x.kind === 'out' && /大便|糞便|stool/i.test(x.name));
+      if (it) io.days.forEach((d, i) => { if (it.vals[i]) at(d.ms).amt = it.vals[i]; });
+      return [...by.values()].sort((a, b) => a.ms - b.ms);
+    }
+    // 胰島素：給藥紀錄裡今天的處方有 ATC A10A 的那幾種，有簽「已給」的那幾筆（畫在血糖列上方）
+    function insulinGiven() {
+      const meds = M.meds; if (!meds || !meds.recs) return [];
+      const ins = new Map((meds.today || []).filter((m) => (m.atc || []).some((c) => /^A10A/.test(c))).map((m) => [m.id, m]));
+      return meds.recs.filter((r) => r.given && ins.has(r.id)).map((r) => ({ t: r.at || r.ms, dose: r.dose, name: ins.get(r.id).name }));
+    }
+    // 刻度：放大時依這段時間的數值決定上下界（至少 minSpan，不超出 abs），固定時用臨床刻度
+    const zoomOn = () => ui.scale !== 'fixed';
+    function rangeOf(vals, fixed, minSpan, abs) {
+      const a = vals.filter(fin);
+      if (!zoomOn() || !a.length) return fixed;
+      let lo = Math.min(...a), hi = Math.max(...a);
+      const pad = Math.max((hi - lo) * 0.14, minSpan * 0.1);
+      lo -= pad; hi += pad;
+      if (hi - lo < minSpan) { const c = (hi + lo) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2; }
+      if (lo < abs[0]) { hi += abs[0] - lo; lo = abs[0]; }
+      if (hi > abs[1]) { lo -= hi - abs[1]; hi = abs[1]; }
+      return [Math.max(abs[0], lo), Math.min(abs[1], hi)];
+    }
+    function niceTicks(lo, hi, n) {
+      const span = hi - lo;
+      const step = [0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200].find((st) => span / st <= n) || 500;
+      const out = [];
+      for (let v = Math.ceil((lo + span * 0.06) / step) * step; v <= hi - span * 0.06; v += step) out.push(+v.toFixed(1));
+      return out;
+    }
     // 0 正常、1–4 低、單項 3 分或總分 5–6 中、≥ 7 高（NEWS2 的處置分級）
     const newsLv = (r) => (r.sc >= 7 ? 3 : r.sc >= 5 || r.max1 >= 3 ? 2 : r.sc >= 1 ? 1 : 0);
+    // 時間軸的高度：拖過就用拖的（記在這台電腦），沒拖過是視窗高的 58%
+    const tlHeight = () => Math.round(Math.max(140, Math.min(window.innerHeight - 160, ui.tlH || window.innerHeight * 0.58)));
     function drawTimeline() {
       const L = lanes();
-      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 50 }, { id: 'hr', h: 42 }, { id: 'rr', h: 26 }, { id: 'bp', h: 56 }, { id: 'sp', h: 34 }, { id: 'o2', h: 44 }, { id: 'io', h: 38 }, { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }];
+      const GLU = gluPts(), GCS = (M.vsx && M.vsx.gcs) || [], UO = uoDays(), ST = stoolDays();
+      // h：最小高度；g：時間軸拉高時分到多少（生命徵象的列分得多，起伏才看得清楚）
+      const ROWS = [{ id: 'news', h: 20 }, { id: 't', h: 46, g: 3 }, { id: 'hr', h: 38, g: 3 }, { id: 'rr', h: 26, g: 2 }, { id: 'bp', h: 54, g: 4 }, { id: 'sp', h: 32, g: 2 }, { id: 'o2', h: 44 },
+        GCS.length && { id: 'gcs', h: 22 }, GLU.length && { id: 'glu', h: 34, g: 2 },
+        { id: 'io', h: 38, g: 1 }, UO.length && { id: 'uo', h: 26, g: 1 }, ST.length && { id: 'st', h: 18 },
+        { id: 'wt', h: 22 }, { id: 'abx', h: Math.max(1, L.length) * 17 + 6 }, { id: 'cx', h: 24 }].filter(Boolean);
       const AXIS_H = 20;
-      const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id));
-      const W = $('#tlPlot').clientWidth;
+      const rows = ROWS.filter((r) => !ui.compact || ['news', 't', 'abx', 'cx'].includes(r.id)).map((r) => ({ ...r }));
+      const TLH = tlHeight();
+      const spare = TLH - AXIS_H - rows.reduce((n, r) => n + r.h, 0);
+      if (spare > 0 && !ui.compact) { const G = rows.reduce((n, r) => n + (r.g || 0), 0); rows.forEach((r) => { if (r.g) r.h += Math.floor((spare * r.g) / G); }); }
+      const tlEl = $('#tl');
+      tlEl.classList.toggle('folded', ui.vsFold); $('#tlSum').hidden = !ui.vsFold;
+      tlEl.style.maxHeight = ui.vsFold ? '' : TLH + 'px';
+      if (ui.vsFold) tlEl.style.height = '';
+      const W = $('#tlPlot').clientWidth || (ui.vsFold ? 600 : 0);
       if (!W) return;
       const NOW = now(), LAST = base();
       const t0 = NOW - ui.range * H, t1 = NOW + ui.range * H * 0.012;
@@ -286,6 +376,8 @@ const PNW_VIEW = (() => {
       const Y = {}; let y = 0;
       rows.forEach((r) => { Y[r.id] = { y, h: r.h }; y += r.h; });
       const bodyH = y, total = y + AXIS_H;
+      // grid 的 auto 列會被下方三欄分走高度；直接給定高度，超出才捲動
+      if (!ui.vsFold) tlEl.style.height = Math.min(TLH, total + 1) + 'px';
       const all = M.vitals || [];
       const vit = all.filter((v) => v.t >= t0 - 8 * H && v.t <= t1);
       const inWin = all.filter((v) => v.t >= t0 && v.t <= t1);
@@ -328,6 +420,12 @@ const PNW_VIEW = (() => {
         return o;
       };
       const axl = (yf, v) => { axS += `<text class="ax" x="${GUT - 3}" y="${f(yf(v) + 3.5)}" text-anchor="end">${v}</text>`; return ''; };
+      // 刻度字：固定刻度時用臨床的界線，放大時依範圍取整數間隔（列越高標越多）
+      const ticksFor = (row, yf, lo, hi, fixedTicks) => {
+        const list = zoomOn() ? niceTicks(lo, hi, Math.max(2, Math.floor(row.h / 24))) : fixedTicks;
+        list.filter((v) => v > lo && v < hi).forEach((v) => axl(yf, v));
+        return '';
+      };
       const dots = (pts, k, yv, val = (v) => v[k]) => pts.map((v) => { const sc = SEV[k](val(v)); return `<circle class="tl-dot s${sc}" cx="${f(x(v.t))}" cy="${f(yv(v))}" r="${[1.9, 2.8, 3.3, 4][sc]}"/>`; }).join('');
       const sevCls = (k, val) => (p) => 's' + SEV[k](val(p));
       // 超出範圍的點標數值：偏離最多的先標，附近已有標籤就跳過，所以每一段只標最高（或最低）的那一筆。
@@ -361,35 +459,39 @@ const PNW_VIEW = (() => {
         });
       }
       if (Y.t) {
-        const yt = scale(Y.t, 35, 40.5, 13, 4);
         const pts = vit.filter((v) => v.temp != null);
-        s += zones('temp', yt) + `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` + axl(yt, 38) + axl(yt, 36);
+        const [lo, hi] = rangeOf(pts.map((v) => v.temp), [35, 40.5], 1.6, [30, 43]);
+        const yt = scale(Y.t, lo, hi, 13, 4);
+        s += zones('temp', yt) + (38 > lo && 38 < hi ? `<line class="tl-thr" x1="${GUT}" x2="${W}" y1="${f(yt(38))}" y2="${f(yt(38))}"/>` : '') + ticksFor(Y.t, yt, lo, hi, [38, 36]);
         s += poly(pts.map((v) => [x(v.t), yt(v.temp)]), 't') + dots(pts, 'temp', (v) => yt(v.temp));
         s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => v.temp - 37.95, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp));
         s += peaks(Y.t, pts, (v) => yt(v.temp), (v) => 35.95 - v.temp, (v) => v.temp.toFixed(1), sevCls('temp', (v) => v.temp), true);
       }
       if (Y.hr) {
-        const yh = scale(Y.hr, 40, 160, 8, 3);
         const pts = vit.filter((v) => v.hr != null);
-        s += zones('hr', yh) + axl(yh, 130) + axl(yh, 90) + axl(yh, 50);
+        const [lo, hi] = rangeOf(pts.map((v) => v.hr), [40, 160], 30, [20, 220]);
+        const yh = scale(Y.hr, lo, hi, 8, 3);
+        s += zones('hr', yh) + ticksFor(Y.hr, yh, lo, hi, [130, 90, 50]);
         s += poly(pts.map((v) => [x(v.t), yh(v.hr)]), '') + dots(pts, 'hr', (v) => yh(v.hr));
         s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => v.hr - 110, (v) => v.hr, sevCls('hr', (v) => v.hr));
         s += peaks(Y.hr, pts, (v) => yh(v.hr), (v) => 51 - v.hr, (v) => v.hr, sevCls('hr', (v) => v.hr), true);
       }
       if (Y.rr) {
-        const yr = scale(Y.rr, 4, 36, 4, 3);
         const pts = vit.filter((v) => v.rr != null);
-        s += zones('rr', yr) + axl(yr, 24) + axl(yr, 8);
+        const [lo, hi] = rangeOf(pts.map((v) => v.rr), [4, 36], 10, [0, 60]);
+        const yr = scale(Y.rr, lo, hi, 4, 3);
+        s += zones('rr', yr) + ticksFor(Y.rr, yr, lo, hi, [24, 8]);
         s += poly(pts.map((v) => [x(v.t), yr(v.rr)]), '') + dots(pts, 'rr', (v) => yr(v.rr));
         s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => v.rr - 24, (v) => v.rr, sevCls('rr', (v) => v.rr));
         s += peaks(Y.rr, pts, (v) => yr(v.rr), (v) => 9 - v.rr, (v) => v.rr, sevCls('rr', (v) => v.rr), true);
       }
       if (Y.bp) {
         // 收縮壓到舒張壓塗成一條帶子，上緣（收縮壓）是粗線、MAP 是虛線；MAP < 65 的點另外標紅
-        const yb = scale(Y.bp, 40, 200, 8, 3);
         const pts = vit.filter((v) => v.sys != null && v.dia != null);
-        s += zones('sys', yb) + axl(yb, 160) + axl(yb, 100) + axl(yb, 65);
-        s += `<line class="tl-thr map" x1="${GUT}" x2="${W}" y1="${f(yb(65))}" y2="${f(yb(65))}"/>`;
+        const [lo, hi] = rangeOf(pts.flatMap((v) => [v.sys, v.dia, mapOf(v)]), [40, 200], 50, [20, 260]);
+        const yb = scale(Y.bp, lo, hi, 8, 3);
+        s += zones('sys', yb) + ticksFor(Y.bp, yb, lo, hi, [160, 100, 65]);
+        if (65 > lo && 65 < hi) s += `<line class="tl-thr map" x1="${GUT}" x2="${W}" y1="${f(yb(65))}" y2="${f(yb(65))}"/>`;
         if (pts.length > 1) s += `<polygon class="tl-bprib" points="${pts.map((v) => `${f(x(v.t))},${f(yb(v.sys))}`).concat(pts.slice().reverse().map((v) => `${f(x(v.t))},${f(yb(v.dia))}`)).join(' ')}"/>`;
         pts.forEach((v) => { s += `<line class="tl-bp" x1="${f(x(v.t))}" x2="${f(x(v.t))}" y1="${f(yb(v.sys))}" y2="${f(yb(v.dia))}"/>`; });
         s += poly(pts.map((v) => [x(v.t), yb(mapOf(v))]), 'map') + poly(pts.map((v) => [x(v.t), yb(v.sys)]), 'sys');
@@ -399,9 +501,10 @@ const PNW_VIEW = (() => {
         s += peaks(Y.bp, pts, (v) => yb(v.sys), (v) => Math.max(100.5 - v.sys, 65 - mapOf(v)), (v) => `${v.sys}/${v.dia}(${mapOf(v)})`, (v) => 's' + Math.max(SEV.sys(v.sys), mapOf(v) < 65 ? 3 : 0), true, 64);
       }
       if (Y.sp) {
-        const ysp = scale(Y.sp, 80, 100, 4, 4);
         const pts = vit.filter((v) => v.spo2 != null);
-        s += zones('spo2', ysp) + axl(ysp, 94) + axl(ysp, 88);
+        const [lo, hi] = rangeOf(pts.map((v) => v.spo2), [80, 100], 8, [50, 101]);
+        const ysp = scale(Y.sp, lo, hi, 4, 4);
+        s += zones('spo2', ysp) + ticksFor(Y.sp, ysp, lo, hi, [94, 88]);
         s += poly(pts.map((v) => [x(v.t), ysp(v.spo2)]), '') + dots(pts, 'spo2', (v) => ysp(v.spo2));
         s += peaks(Y.sp, pts, (v) => ysp(v.spo2), (v) => 93.5 - v.spo2, (v) => v.spo2, sevCls('spo2', (v) => v.spo2), true);
       }
@@ -453,6 +556,60 @@ const PNW_VIEW = (() => {
           if (lx + tw <= oEdge && (w > tw * 0.6 || g.a > t0)) { olabs.push(`<text class="o2ord lab" x="${f(lx)}" y="${r.y + r.h - 4}">${esc(label)}</text>`); oEdge = lx - 3; }
         });
         s += olabs.join('');
+      }
+      if (Y.gcs) {
+        // GCS：每一筆到下一筆之間畫一段色條，數值有變才寫
+        const r = Y.gcs, yy = r.y + r.h - 5;
+        let lastEnd = -99, prev = '';
+        GCS.forEach((g, i) => {
+          const a = Math.max(g.t, t0), b = Math.min(i + 1 < GCS.length ? GCS[i + 1].t : NOW, t1);
+          const sv = gcsSev(g);
+          if (b > a) s += `<line class="tl-gcs s${sv}" x1="${f(x(a))}" x2="${f(x(b))}" y1="${yy}" y2="${yy}"/>`;
+          const txt = gcsTxt(g);
+          if (txt !== prev && g.t >= t0 && x(g.t) > lastEnd) { s += `<text class="gcs s${sv} lab" x="${f(Math.max(GUT + 2, x(g.t)))}" y="${yy - 4}">${esc(txt)}</text>`; lastEnd = x(g.t) + txt.length * 6 + 6; }
+          prev = txt;
+        });
+      }
+      if (Y.glu) {
+        const pts = GLU.filter((g) => g.t >= t0 - 8 * H && g.t <= t1);
+        const [lo, hi] = rangeOf(pts.map((g) => g.v), [40, 400], 80, [10, 700]);
+        const yg = scale(Y.glu, lo, hi, 9, 4);
+        for (const [a, b, sc] of [[-99, 70, 3], [180, 300, 1], [300, 9999, 2]]) { const ya = yg(b), yb2 = yg(a); if (yb2 - ya > 0.5) s += `<rect class="tl-z z${sc}" x="${GUT}" width="${W - GUT}" y="${f(ya)}" height="${f(yb2 - ya)}"/>`; }
+        ticksFor(Y.glu, yg, lo, hi, [300, 180, 70]);
+        s += poly(pts.map((g) => [x(g.t), yg(g.v)]), 'glu');
+        s += pts.map((g) => { const sc = gluSev(g.v); return `<circle class="tl-dot s${sc}" cx="${f(x(g.t))}" cy="${f(yg(g.v))}" r="${[2.2, 2.8, 3.3, 4][sc]}"><title>${md(g.t)} ${hm(g.t)} 血糖 ${g.v}${g.tag ? ' (' + esc(g.tag) + ')' : ''}（${g.src}）</title></circle>`; }).join('');
+        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => g.v - 250, (g) => g.v, (g) => 's' + gluSev(g.v));
+        s += peaks(Y.glu, pts, (g) => yg(g.v), (g) => 70 - g.v, (g) => g.v, () => 's3', true);
+        // 胰島素：列頂端的小三角形＋劑量
+        let lastIns = -99;
+        insulinGiven().filter((r) => r.t >= t0 && r.t <= t1).forEach((r) => {
+          const cx = x(r.t), y0 = Y.glu.y + 1;
+          s += `<path class="tl-ins" d="M${f(cx - 3.5)},${y0} L${f(cx + 3.5)},${y0} L${f(cx)},${y0 + 6} Z"><title>${md(r.t)} ${hm(r.t)} ${esc(r.name)} ${esc(r.dose)}</title></path>`;
+          if (cx - lastIns > 34) { s += `<text class="ins lab" x="${f(cx + 5)}" y="${y0 + 8}">${esc(String(r.dose).replace(/\s+/g, ''))}</text>`; lastIns = cx; }
+        });
+      }
+      if (Y.uo) {
+        // 尿量：每個護理日（08:00–隔日 07:59）一條，寫 mL；整天 < 400 mL 標紅（今天還沒結束的不判斷）
+        const r = Y.uo, baseY = r.y + r.h - 3, maxH = r.h - 14;
+        const top = Math.max(1500, ...UO.map((d) => d.v));
+        UO.forEach((d) => {
+          const a = Math.max(d.ms + 8 * H, t0), b = Math.min(d.ms + 32 * H, NOW);
+          if (b - a < 2 * H || (!d.v && (d.partial || !d.rec))) return;
+          const cx = (x(a) + x(b)) / 2, bw = Math.min(18, Math.max(5, (x(b) - x(a)) * 0.18)), hh = d.v ? Math.max(1, (d.v / top) * maxH) : 0;
+          const low = !d.partial && d.v < 400;
+          s += `<rect class="tl-uo ${low ? 'low' : ''}" x="${f(cx - bw / 2)}" y="${f(baseY - hh)}" width="${f(bw)}" height="${f(hh)}"><title>${md(d.ms)} 尿量 ${Math.round(d.v)} mL${d.partial ? '（今天到目前為止）' : ''}</title></rect>`;
+          if (x(b) - x(a) > 40) s += `<text class="uo ${low ? 'low' : ''}" x="${f(cx + bw / 2 + 4)}" y="${f(baseY - 1)}">${Math.round(d.v)}${d.partial ? '*' : ''}</text>`;
+        });
+      }
+      if (Y.st) {
+        const r = Y.st;
+        ST.forEach((d) => {
+          const a = Math.max(d.ms + 8 * H, t0), b = Math.min(d.ms + 32 * H, NOW);
+          if (b - a < 2 * H) return;
+          const parts = [d.n != null ? `${d.n} 次` : '', d.amt ? `${Math.round(d.amt)}` : ''].filter(Boolean);
+          if (!parts.length || x(b) - x(a) < 26) return;
+          s += `<text class="st ${d.n === 0 && !d.amt ? 'none' : ''}" x="${f((x(a) + x(b)) / 2)}" y="${r.y + r.h - 5}" text-anchor="middle">${esc(parts.join(' · '))}<title>${md(d.ms)} 排便${d.n != null ? ` ${d.n} 次` : ''}${d.amt ? `，I/O 大便 ${Math.round(d.amt)}` : ''}</title></text>`;
+        });
       }
       if (Y.io && M.io) {
         const r = Y.io, baseY = r.y + r.h - 3, maxH = r.h - 17;
@@ -606,8 +763,35 @@ const PNW_VIEW = (() => {
         abx: L.length ? L.map((a) => `<div><b>${esc(a.name)}</b><span class="s">${a.end != null ? '已停' : 'D' + dayNo(a.start)}</span></div>`).join('') : `<div><span class="s">${M.loading.has('abx') ? '抗生素載入中' : '無抗生素'}</span></div>`,
         cx: `<span class="n">培養</span><span class="v">${nPend}</span><span class="s">份未發</span>`,
       };
+      // 生命徵象頁的其他欄位、尿量、排便
+      if (GCS.length) {
+        const g = GCS[GCS.length - 1], sv2 = gcsSev(g), pg = GCS.slice().reverse().find((x) => gcsTxt(x) !== gcsTxt(g));
+        html.gcs = `<span class="n">GCS</span><span class="v sv${sv2}">${g.sum != null ? g.sum : esc(g.txt)}</span><span class="s" title="${pg ? `前一次不同：${esc(gcsTxt(pg))}（${md(pg.t)} ${hm(pg.t)}）` : ''}">${g.sum != null ? esc(g.txt) + ' · ' : ''}${md(g.t)} ${hm(g.t)}</span>`;
+      }
+      if (GLU.length) {
+        const g = GLU[GLU.length - 1], win = GLU.filter((x) => x.t >= t0).map((x) => x.v);
+        const today = GLU.filter((x) => x.t >= dayStart(NOW));
+        html.glu = `<span class="n">血糖</span><span class="v sv${gluSev(g.v)}">${g.v}</span><span class="s" title="${esc(today.map((x) => `${hm(x.t)} ${x.v}${x.tag ? '(' + x.tag + ')' : ''}`).join('、') || '今天還沒有血糖')}">${g.tag ? esc(g.tag) + ' ' : ''}${md(g.t) === md(NOW) ? '' : md(g.t) + ' '}${hm(g.t)}${win.length > 1 ? ` · ${Math.min(...win)}–${Math.max(...win)}` : ''}</span>`;
+      }
+      if (UO.length) {
+        const fullU = UO.filter((d) => !d.partial).pop(), partU = UO.filter((d) => d.partial).pop();
+        html.uo = `<span class="n">尿量</span>${fullU ? `<span class="v ${fullU.v < 400 ? 'sv3' : ''}">${Math.round(fullU.v)}</span><span class="s">mL · ${md(fullU.ms)}${partU ? ' · 今 ' + Math.round(partU.v) + '*' : ''}</span>` : `<span class="s">${partU ? '今 ' + Math.round(partU.v) + '*' : '無紀錄'}</span>`}`;
+      }
+      if (ST.length) {
+        const withN = ST.filter((d) => d.n != null || d.amt);
+        const lastD = withN[withN.length - 1];
+        let none = 0; for (let i = ST.length - 1; i >= 0 && ST[i].n === 0 && !ST[i].amt; i--) none++;
+        const lastPos = [...ST].reverse().find((d) => d.n > 0 || d.amt > 0);
+        html.st = `<span class="n">排便</span>${lastD ? `<span class="v">${lastD.n != null ? lastD.n : Math.round(lastD.amt)}</span><span class="s">${lastD.n != null ? `次${lastD.amt ? ` ${Math.round(lastD.amt)} mL` : ''}` : 'mL'} · ${md(lastD.ms)}${lastPos && lastPos !== lastD ? ` · 上次 ${md(lastPos.ms)}` : ''}</span>${none >= 3 ? `<span class="d big" title="連續 ${none} 天記錄 0 次">${none} 天未解</span>` : ''}` : dash}`;
+      }
       const rangeLabel = ui.range === 24 ? '近 24 小時' : `近 ${Math.round(ui.range / 24)} 天`;
-      const legTitle = { news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '上面色條：護理紀錄的實際給氧（SpO₂ 紀錄的供氧設備、FiO₂、流量；沒勾設備時用當時的給氧醫囑補），沒填視為 room air，越深支持越重。下面細線：當時有效的給氧醫囑（虛線是只有 PRN）' };
+      if (ui.vsFold) {
+        // 收合：只留一行最新數值
+        const ids = ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2', 'gcs', 'glu', 'uo', 'st'].filter((id) => html[id]);
+        $('#tlSum').innerHTML = ids.map((id) => `<span class="si">${html[id]}</span>`).join('') + (M.vitalsNote ? '<span class="t">（生命徵象僅近 2 天）</span>' : '');
+        return;
+      }
+      const legTitle = { gcs: '昏迷指數（生命徵象頁）。總分 ≤ 8 紅、9–12 橘、13–14 黃；V 是 T（插管）時沒有總分', glu: '血糖：生命徵象頁的血糖欄＋檢驗的血糖機。< 70 紅、180–300 黃、> 300 橘；上方紫色三角形是有簽「已給」的胰島素', uo: 'I/O 總表的尿量，每個護理日（08:00–隔日 07:59）一條；整天 < 400 mL 標紅，* 是今天到目前為止', st: '排便次數（生命徵象頁，早上記昨天的）與 I/O 總表的大便量', news: 'NEWS2 總分（不含意識；各項取 8 小時內最近的一筆，有給氧 +2）。黃：1–4，橘：5–6 或單項 3 分，紅：≥ 7', o2: '上面色條：護理紀錄的實際給氧（SpO₂ 紀錄的供氧設備、FiO₂、流量；沒勾設備時用當時的給氧醫囑補），沒填視為 room air，越深支持越重。下面細線：當時有效的給氧醫囑（虛線是只有 PRN）' };
       $('#tlLegend').innerHTML = rows.map((r) => `<div class="tl-leg ${r.id === 'abx' ? 'abx' : ['t', 'bp', 'o2'].includes(r.id) ? 'wrap' : ''} ${PIN != null && ['news', 't', 'hr', 'rr', 'bp', 'sp', 'o2'].includes(r.id) ? 'pinned' : ''}" style="height:${r.h}px"${legTitle[r.id] ? ` title="${legTitle[r.id]}"` : ''}>${html[r.id]}</div>`).join('')
         + `<div class="tl-leg axis" style="height:${AXIS_H}px"><span ${M.vitalsNote ? `class="lim" title="多天的生命徵象查詢失敗（${esc(M.vitalsNote)}），目前只有近 2 天左右的數值"` : ''}>${rangeLabel}${M.vitalsNote ? '（生命徵象僅近 2 天）' : ''}</span>${PIN != null ? `<button class="linkbtn" type="button" id="btnUnpin" title="回到顯示最後一筆">已選 ${md(PIN)} ${hm(PIN)} · 取消</button>` : '<span title="點圖上的時間點，圖例和插入的 V/S 會改用那個時間的數值">點圖可選時間點</span>'}</div>`;
       if (ui.dayHi) highlightDay(ui.dayHi);
@@ -654,7 +838,38 @@ const PNW_VIEW = (() => {
       h += rows.length ? `<ul>${rows.join('')}</ul>` : (M.loading.has('orders') ? '' : '<p class="note">這段時間沒有新的醫囑、PRN 給藥或報告。</p>');
       h += secClose;
 
-      // 目前用藥
+      // 目前用藥：每一列底下是昨天與今天的給藥紀錄（和 HIS 給藥紀錄頁同一份資料）
+      // 排定的時段來自處方的 Pattern；有簽的格子：✓ 已給（滑鼠停上去看實際簽的時間與劑量）、黃底是沒給與原因；
+      // 時段過了一小時還沒簽是紅底「?」，還沒到的是空框。PRN 只列有簽的
+      const marOf = (m) => {
+        const meds = M.meds;
+        if (!meds || !meds.recs || !m || !m.id) return '';
+        const prn = /PRN|STAT|^ST$|ONCE|AS ?ORDER/i.test(m.freq || '');
+        const t0d = dayStart(now());
+        const day = (d, label) => {
+          const recs = meds.recs.filter((r) => r.id === m.id && r.day === d);
+          const hours = ((meds.sched || []).find((x) => x.id === m.id && x.day === d) || { hours: [] }).hours;
+          if (!recs.length && !hours.length) return '';
+          const slots = new Map(hours.map((h) => [h, []]));
+          for (const r of recs) { const h = new Date(r.ms).getHours(); if (!slots.has(h)) slots.set(h, []); slots.get(h).push(r); }
+          const chips = [...slots].sort((a, b) => a[0] - b[0]).map(([h, rs]) => {
+            const slot = d + h * H;
+            if (!rs.length) {
+              if (prn) return '';
+              return slot + H < now() ? `<span class="mk miss" title="排定 ${pad2(h)}:00，到現在還沒有簽">${pad2(h)}?</span>` : `<span class="mk plan" title="排定 ${pad2(h)}:00">${pad2(h)}</span>`;
+            }
+            return rs.map((r) => {
+              const tip = [`${prn ? '' : `排定 ${pad2(h)}:00 · `}${r.at ? '簽 ' + md(r.at) + ' ' + hm(r.at) : ''}`, r.given ? `已給 ${r.dose}` : `沒給：${r.reason}`, r.remark ? '備註：' + r.remark : ''].filter(Boolean).join('\n');
+              const tm = prn && r.at ? hm(r.at) : pad2(h);
+              return r.given ? `<span class="mk ${prn ? 'prn' : 'ok'}" title="${esc(tip)}">${tm}✓</span>` : `<span class="mk no" title="${esc(tip)}">${tm} ${esc(r.reason.length > 4 ? r.reason.slice(0, 4) + '…' : r.reason)}</span>`;
+            }).join('');
+          }).join('');
+          return chips ? `<span class="md">${label}</span>${chips}` : '';
+        };
+        const html = day(t0d - DAY, '昨') + day(t0d, '今');
+        return html ? `<div class="mar">${html}</div>` : (prn ? '<div class="mar"><span class="none">昨天、今天沒有給</span></div>' : '');
+      };
+      const selfTag = (m) => (m && m.self ? '<span class="tag self" title="自備藥：病人自己帶來的藥（藥師沒有核對）">自備</span>' : '');
       const abxList = M.abx || [];
       // 已停的：近 10 天直接列，更早的收在「更早已停」裡；[Abx] 插入鈕帶整個住院期間
       const live = abxList.filter((a) => a.end == null);
@@ -663,11 +878,15 @@ const PNW_VIEW = (() => {
       const abxLine = abxLineOf;
       const abxBlock = () => [...endedAll, ...live].sort((a, b) => a.start - b.start).map(abxLine).join('\n');
       const meds = ((M.meds && M.meds.today) || []).filter((m) => !(abxList.length && m.atc.some((c) => /^J0[1245]/.test(c))));
-      h += secOpen('meds', '目前用藥', `<span class="meta">${live.length + meds.length} 項 · 今日給藥紀錄</span><span class="sp"></span>${abxList.length ? insBtn(abxBlock, '[Abx] 全部日程', 'Abx') : ''}`);
+      const nSelf = meds.filter((m) => m.self).length;
+      h += secOpen('meds', '目前用藥', `<span class="meta">${live.length + meds.length} 項${nSelf ? ` · 自備 ${nSelf}` : ''} · 昨天與今天的給藥紀錄</span><span class="sp"></span>${abxList.length ? insBtn(abxBlock, '[Abx] 全部日程', 'Abx') : ''}`);
       h += stateNote('abx', '抗生素') + stateNote('meds', '用藥');
       if (abxList.length) {
         h += '<div class="grp">抗感染</div><ul>';
-        h += live.map((a) => `<li class="row"><span class="tag day">D${dayNo(a.start)}</span><span class="main"><b>${esc(a.name)}</b> <span class="dose">${esc(a.dose)}</span></span><span class="sub">${md(a.start)} 起${a.start > dayStart(B) ? '<i class="dot-new" title="上一篇之後才開始"></i>' : ''}</span>${insBtn(abxLine(a), a.name)}</li>`).join('');
+        // 抗生素來自藥歷；給藥紀錄用學名（或商品名）對回今天的處方
+        const todayAll = (M.meds && M.meds.today) || [];
+        const medOfAbx = (a) => todayAll.find((m) => (drugKey(m.generic) && drugKey(m.generic) === drugKey(a.generic)) || drugKey(m.name.replace(/^[^A-Za-z]+/, '')) === drugKey(a.name));
+        h += live.map((a) => { const m = medOfAbx(a); return `<li class="row"><span class="tag day">D${dayNo(a.start)}</span><span class="main"><b>${esc(a.name)}</b> <span class="dose">${esc(a.dose)}</span>${marOf(m)}</span><span class="sub">${md(a.start)} 起${a.start > dayStart(B) ? '<i class="dot-new" title="上一篇之後才開始"></i>' : ''}</span>${insBtn(abxLine(a), a.name)}</li>`; }).join('');
         const endedRow = (a) => `<li class="row"><span class="tag">已停</span><span class="main dose">${esc(a.name)} ${esc(a.dose)}</span><span class="sub">${md(a.start)}–${md(a.end)}</span>${insBtn(abxLine(a), a.name)}</li>`;
         h += ended.map(endedRow).join('');
         h += '</ul>';
@@ -680,7 +899,7 @@ const PNW_VIEW = (() => {
         const isNew = m.start && m.start > B;
         const n = ((M.meds && M.meds.given) || []).filter((x) => x.id === m.id && x.ms > B).length;
         const line = `${m.name} ${m.dose} ${m.route} ${m.freq}`.replace(/\s+/g, ' ');
-        return `<li class="row">${isNew ? '<span class="tag new">新增</span>' : ''}${isPrn(m) ? `<span class="tag ${n ? 'prn' : ''}">給 ${n} 次</span>` : ''}<span class="main"><b>${esc(m.name)}</b> <span class="dose">${esc(m.dose)} ${esc(m.route)} ${esc(m.freq)}</span></span><span class="sub">${m.start ? md(m.start) + ' 起' : ''}</span>${insBtn(line, m.name)}</li>`;
+        return `<li class="row">${isNew ? '<span class="tag new">新增</span>' : ''}${selfTag(m)}${isPrn(m) ? `<span class="tag ${n ? 'prn' : ''}">給 ${n} 次</span>` : ''}<span class="main"><b>${esc(m.name.replace(/^\s*\[自備藥\]\s*/, ''))}</b> <span class="dose">${esc(m.dose)} ${esc(m.route)} ${esc(m.freq)}</span>${marOf(m)}</span><span class="sub">${m.start ? md(m.start) + ' 起' : ''}</span>${insBtn(line, m.name)}</li>`;
       };
       for (const [g, list] of groups) h += `<div class="grp">${esc(g)}</div><ul>${list.map(medRow).join('')}</ul>`;
       const prnList = meds.filter(isPrn);
@@ -1032,6 +1251,8 @@ const PNW_VIEW = (() => {
       const lp = t.closest('[data-labpage]');
       if (lp) { ui.labPage = Math.max(0, ui.labPage + (+lp.dataset.labpage)); renderCol2(); return; }
       if (t.closest('#btnCompact')) { ui.compact = !ui.compact; $('#btnCompact').setAttribute('aria-pressed', String(ui.compact)); drawTimeline(); return; }
+      if (t.closest('#btnVs')) { ui.vsFold = !ui.vsFold; pset('vsFold', ui.vsFold); syncBar(); drawTimeline(); return; }
+      if (t.closest('#btnScale')) { ui.scale = zoomOn() ? 'fixed' : 'zoom'; pset('tlScale', ui.scale); syncBar(); drawTimeline(); return; }
       const fb = t.closest('[data-fold]');
       if (fb) {
         const key = fb.dataset.fold; fold[key] = !fold[key]; pset('fold', fold);
@@ -1093,6 +1314,85 @@ const PNW_VIEW = (() => {
       ck.closest('tr').classList.toggle('off', !ck.checked);
     });
     $('#btnCompact').setAttribute('aria-pressed', String(ui.compact));
+    function syncBar() {
+      $('#btnVs').setAttribute('aria-pressed', String(!ui.vsFold));
+      $('#btnScale').setAttribute('aria-pressed', String(zoomOn()));
+      $('#btnScale').hidden = ui.vsFold; $('#btnCompact').hidden = ui.vsFold;
+    }
+    syncBar();
+
+    /* ---------- 拖曳分隔 ---------- */
+    // 共用：按下後用 pointer capture 追蹤（滑鼠移到 HIS 頁面上也收得到），每個畫格最多更新一次；雙擊回到預設
+    function dragger(el, { start, move, end, reset }) {
+      let st = null, raf = 0, last = null;
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        st = start(e); el.classList.add('drag'); dock.classList.add('dragging');
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!st) return;
+        last = e;
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (st && last) move(st, last); });
+      });
+      const stop = (e) => {
+        if (!st) return;
+        cancelAnimationFrame(raf); raf = 0;
+        move(st, e); end(st);
+        st = null; el.classList.remove('drag'); dock.classList.remove('dragging');
+      };
+      el.addEventListener('pointerup', stop);
+      el.addEventListener('pointercancel', stop);
+      el.addEventListener('dblclick', () => reset());
+    }
+    // 工作畫面左緣：寬度（page.js 負責把 HIS 的表單讓開）
+    dragger($('#splitDock'), {
+      start: () => ({}),
+      move: (st, e) => { st.w = window.innerWidth - e.clientX; if (hooks.setDockW) hooks.setDockW(st.w, false); },
+      end: (st) => { if (hooks.setDockW && st.w) hooks.setDockW(st.w, true); },
+      reset: () => { if (hooks.setDockW) hooks.setDockW(0, true); },
+    });
+    // 時間軸與下方三欄之間：時間軸的高度
+    dragger($('#splitH'), {
+      start: (e) => ({ y: e.clientY, h: ui.vsFold ? tlHeight() : $('#tl').getBoundingClientRect().height }),
+      move: (st, e) => {
+        if (ui.vsFold) return;
+        ui.tlH = Math.max(140, Math.min(window.innerHeight - 160, st.h + e.clientY - st.y));
+        drawTimeline();
+      },
+      end: () => { if (ui.vsFold) { ui.vsFold = false; pset('vsFold', false); syncBar(); drawTimeline(); return; } pset('tlH', ui.tlH); },
+      reset: () => { ui.tlH = 0; pset('tlH', 0); drawTimeline(); },
+    });
+    // 三欄之間：欄寬（記成比例，視窗寬度變了也合用）
+    const ref = $('#ref');
+    const DEF_COLS = [0.93, 1.07, 1];
+    function applyCols() {
+      const c = Array.isArray(ui.cols) && ui.cols.length === 3 && ui.cols.every((v) => v > 0) ? ui.cols : DEF_COLS;
+      ref.style.setProperty('--cols', `minmax(0, ${c[0]}fr) 8px minmax(0, ${c[1]}fr) 8px minmax(0, ${c[2]}fr)`);
+    }
+    applyCols();
+    $$('.split-v').forEach((el) => dragger(el, {
+      start: (e) => ({ x: e.clientX, i: +el.dataset.split, w: ['#col1', '#col2', '#col3'].map((q) => $(q).getBoundingClientRect().width) }),
+      move: (st, e) => {
+        const w = st.w.slice(), i = st.i, MIN = 220;
+        let dx = e.clientX - st.x;
+        dx = Math.max(MIN - w[i], Math.min(w[i + 1] - MIN, dx));
+        w[i] += dx; w[i + 1] -= dx;
+        const tot = w[0] + w[1] + w[2];
+        ui.cols = w.map((v) => +(v / tot * 3).toFixed(3));
+        applyCols();
+      },
+      end: () => { pset('cols', ui.cols); renderCol2(); },
+      reset: () => { ui.cols = null; pset('cols', null); applyCols(); renderCol2(); },
+    }));
+    // Lab 表能放幾個抽血日看欄寬：欄寬變了（拖分隔、拖工作畫面寬度）就重畫
+    let labW = 0, labTimer = 0;
+    new ResizeObserver(() => {
+      const w = $('#col2').clientWidth;
+      if (!w || Math.abs(w - labW) < 20) return;
+      labW = w; clearTimeout(labTimer); labTimer = setTimeout(() => { try { renderCol2(); } catch (e) { /* 下次 render 再畫 */ } }, 120);
+    }).observe($('#col2'));
     $('#btnReopen').addEventListener('click', () => hooks.hide(false));
     $('#baseSel').addEventListener('change', (e) => hooks.setBase(+e.target.value));
     $('#col2').addEventListener('mouseover', (e) => { const c = e.target.closest('[data-day]'); highlightDay(c ? +c.dataset.day : null); });

@@ -411,14 +411,24 @@ const PNW_HIS = (() => {
       return out.filter((e) => e.items.length).sort((a, b) => b.t - a.t);
     }
 
-    /* ---------- 用藥：今日現行處方＋PRN 實際給藥 ---------- */
+    /* ---------- 用藥：今日現行處方＋PRN 實際給藥＋每一筆給藥紀錄 ---------- */
     const realTs = (v0) => { const v = tsOf(v0); return Number.isFinite(v) && v > 946684800000 ? v : null; };
+    // 給藥紀錄 Disposition 的代碼（0 是已給；和 ntuh-progress-writer 的 batch.js 同一份）
+    const MAR_REASONS = ['', '拒絕', '檢查或手術', '暫停', '不適用', 'NPO', '外出自服', '缺藥', '睡覺', '提早給藥', '點滴續用', '其他藥品輸注中', '病人/照顧者表示已服藥', '病人/照顧者表示未服藥且已提醒服用'];
+    // 2026-12-16 在 HIS 看過的格式（AsynchronousProcessHandler.ashx 的 XML）：
+    //   ActiveDrugs > Pattern：24 個字元，第 h 個是 1 表示 h 點有排給藥（PRN、AS ORDER 是空的；有時比 24 短，後面補 0）
+    //   ActiveDrugs > MAR > DrugGivenList：每種藥每天 24 格（每小時一格），IDSE 是 0 的是空格；
+    //     有簽的那格：Hour＝排定的時段、ConfirmGiveDrugTime＝實際簽的時間、Disposition＝0 已給／其他是未給的原因（MAR_REASONS）
+    //   自備藥：GenericName 是「自備藥」（藥師沒有核對，VerifyStatus 是空的）
+    // recs：每一筆有簽的給藥紀錄 { id, day, ms（排定時段）, at（實際簽的時間）, given, reason, dose, remark }
+    // sched：每種藥每天排定的時段 { id, day, hours }
     async function mar(fromMs) {
       const g = (el, k) => el.querySelector(':scope > ' + k)?.textContent?.trim() || '';
       const days = [];
       const first = Math.max(dayStart(fromMs || (+new Date())), dayStart((+new Date())) - 4 * DAY);
       for (let d = new Date(first); d.getTime() <= now.getTime(); d.setDate(d.getDate() + 1)) days.push(new Date(d));
-      const given = []; let today = [];
+      const given = [], recs = [], sched = []; let today = [];
+      const hoursOf = (p) => (/^[01]+$/.test(p) ? [...p.padEnd(24, '0').slice(0, 24)].map((c, h) => (c === '1' ? h : -1)).filter((h) => h >= 0) : []);
       for (const d of days) {
         const qs = new URLSearchParams({ Mode: 'Query', AccountIDSE: P.acct, Personid: P.personId, Year: String(d.getFullYear()), Month: two(d.getMonth() + 1), Day: two(d.getDate()) });
         const res = await fetch(`${base}Ward/AsynchronousProcessHandler.ashx?${qs}`, opt);
@@ -432,20 +442,28 @@ const PNW_HIS = (() => {
             dose: (g(el, 'DoseAndUnit') || g(el, 'OrderDose') + ' ' + g(el, 'DoseUnit')).replace(/<[^>]*>[\s\S]*$/, '').trim(), route: g(el, 'RouteCode'), freq: g(el, 'RepeatPatternCode'),
             start: realTs(g(el, 'StartDateTime')) || realTs(g(el, 'StartDateTimeShowHH').replace(/(\d{4}\/\d{2}\/\d{2})\s+(\d{1,2})$/, '$1 $2:00')), end: realTs(g(el, 'EndDateTime')), special: g(el, 'SpecialOrder').replace(/^特殊醫囑:\s*/, ''),
             atc: [...el.querySelectorAll(':scope > DrugATCCodes > string')].map((s) => s.textContent.trim()).filter(Boolean),
-          }));
+          })).map((x) => ({ ...x, self: x.generic === '自備藥' || /^\s*\[自備藥\]/.test(x.name) }));
         }
+        const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
         for (const el of drugs) {
-          const freq = g(el, 'RepeatPatternCode');
-          if (!/PRN|STAT|^ST$|ONCE/i.test(freq)) continue;
+          const freq = g(el, 'RepeatPatternCode'), id = g(el, 'PhrOrderIdse');
+          const hours = hoursOf(g(el, 'Pattern'));
+          if (hours.length && g(el, 'OrderStatus') !== 'D') sched.push({ id, day, hours });
           for (const r of el.querySelectorAll('MAR > DrugGivenList')) {
-            if (g(r, 'IDSE') === '0' || g(r, 'Disposition') !== '0') continue;
-            given.push({ ms: new Date(d.getFullYear(), d.getMonth(), d.getDate(), +g(r, 'Hour') || 0, +g(r, 'Minute') || 0).getTime(), id: g(el, 'PhrOrderIdse'), name: g(el, 'TradeEngNameComplex') || g(el, 'TradeEngName'), dose: (g(r, 'OrderDoseUsed') || g(el, 'OrderDose')) + g(el, 'DoseUnit'), freq, route: g(el, 'RouteCode') });
+            const disp = g(r, 'Disposition');
+            if (g(r, 'IDSE') === '0' || disp === 'Deleted') continue;
+            const ms = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +g(r, 'Hour') || 0, +g(r, 'Minute') || 0).getTime();
+            const at = realTs(g(r, 'ConfirmGiveDrugTime'));
+            const dose = (g(r, 'OrderDoseUsed') || g(el, 'OrderDose')) + g(el, 'DoseUnit');
+            recs.push({ id, day, ms, at, given: disp === '0', reason: disp === '0' ? '' : (MAR_REASONS[+disp] || disp || '?'), dose, remark: g(r, 'Remark') });
+            if (disp !== '0' || !/PRN|STAT|^ST$|ONCE/i.test(freq)) continue;
+            given.push({ ms: at || ms, id, name: g(el, 'TradeEngNameComplex') || g(el, 'TradeEngName'), dose, freq, route: g(el, 'RouteCode') });
           }
         }
       }
       const seen = new Set();
       today = today.filter((x) => { const k = `${x.name}|${x.dose}|${x.freq}|${x.route}`; if (seen.has(k)) return false; seen.add(k); return true; });
-      return { today, given: given.sort((a, b) => a.ms - b.ms) };
+      return { today, given: given.sort((a, b) => a.ms - b.ms), recs: recs.sort((a, b) => a.ms - b.ms), sched, from: first };
     }
 
     /* ---------- 抗生素日程（藥歷，近 31 天） ---------- */
@@ -693,15 +711,37 @@ const PNW_HIS = (() => {
     // 生命徵象與管路的查詢都不帶病人識別（伺服器回「最後載入那一頁的病人」）。同一個瀏覽器開了兩位病人的分頁時，
     // 兩邊的「載入頁面→查詢」不能交錯，所以用跨分頁的 Web Lock 包起來（瀏覽器不支援就只剩同頁排隊）
     const patientLock = (fn) => (navigator.locks && navigator.locks.request ? navigator.locks.request('pnw-nursing-session', fn) : fn());
+    // 生命徵象頁的其他欄位（2026-12-16 在 HIS 看過，畫面上的欄名＝Kind@Group）：
+    //   昏迷指數 Coma@ComaIndex：「E@~sub~@4@~/sub~@M@~sub~@6@~/sub~@V@~sub~@T@~/sub~@」＝E4M6VT
+    //   排便次數 VitalSign@StoolFrequencyYesterday：早上記「昨天」解了幾次，數字
+    //   血糖 PatCondition@BloodSugar：「266(STAT)」，括號是時機（AC、PC、HS、STAT…）
+    //   小便量 PatCondition@Urine：看過的病人都沒有紀錄，格式未確認，先取第一個數字
+    // 這幾項是附加的：查不到（欄位不存在、格式不符）就略過，不影響 TPR 與血壓
+    async function extraGroups(query, span) {
+      const out = { gcs: [], stool: [], glu: [], urine: [], ok: [] };
+      const tryQ = async (group, kind) => { try { const r = await query(group, span, kind); out.ok.push(group); return r; } catch (e) { return []; } };
+      for (const r of await tryQ('ComaIndex', 'Coma')) {
+        const v = r.v.replace(/@~\/?sub~@/g, '').replace(/\s+/g, '');
+        const m = v.match(/E(\d)/i), mm = v.match(/M(\d)/i), vv = v.match(/V(\d|T|E|A)/i);
+        if (!m && !mm && !vv) continue;
+        const e = m ? +m[1] : null, mo = mm ? +mm[1] : null, ve = vv ? vv[1].toUpperCase() : null;
+        const sum = e != null && mo != null && /^\d$/.test(ve || '') ? e + mo + +ve : null;
+        out.gcs.push({ t: r.ms, e, v: ve, m: mo, sum, txt: `E${e ?? '?'}V${ve ?? '?'}M${mo ?? '?'}` });
+      }
+      for (const r of await tryQ('StoolFrequencyYesterday', 'VitalSign')) { const m = r.v.match(/\d+/); if (m) out.stool.push({ t: r.ms, n: +m[0], day: dayStart(r.ms) - DAY }); }
+      for (const r of await tryQ('BloodSugar', 'PatCondition')) { const m = r.v.match(/^\s*(\d+(?:\.\d+)?)\s*(?:\(([^)]*)\))?/); if (m) out.glu.push({ t: r.ms, v: +m[1], tag: (m[2] || '').trim() }); else if (/HI|LO/i.test(r.v)) out.glu.push({ t: r.ms, v: /HI/i.test(r.v) ? 600 : 20, tag: r.v.trim().slice(0, 12), raw: true }); }
+      for (const r of await tryQ('Urine', 'PatCondition')) { const m = r.v.match(/\d+(?:\.\d+)?/); out.urine.push({ t: r.ms, v: m ? +m[0] : null, raw: r.v.slice(0, 30) }); }
+      return out;
+    }
     const tpr = (days) => serial(() => patientLock(async () => {
       const span = Math.max(7, Math.min(60, Math.round(days || 7)));
       const tprUrl = `${base}Nursing/VitalSign_TPR.aspx?session=${encodeURIComponent(P.SESSION)}&AccountIDSE=${encodeURIComponent(P.acct)}`;
       const rangeStr = (d, hms) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}-${hms}`;
-      const query = async (group, daysBack) => {
+      const query = async (group, daysBack, kind = 'VitalSign') => {
         const n = new Date(); const from = new Date(n); from.setDate(from.getDate() - daysBack);
         const start = rangeStr(from, '00:00:00'), end = rangeStr(n, '23:59:59');
         const cur = `${n.getFullYear()}/${n.getMonth() + 1}/${n.getDate()} ${n.getHours()}:${n.getMinutes()}:${n.getSeconds()}`;
-        const qs = `check=${encodeURIComponent(n.toString())}&SerialNo=undefined&RecordAreaID=${encodeURIComponent(`VitalSign_${group}_${start}_${end}`)}&Kind=VitalSign&Group=${group}`
+        const qs = `check=${encodeURIComponent(n.toString())}&SerialNo=undefined&RecordAreaID=${encodeURIComponent(`${kind}_${group}_${start}_${end}`)}&Kind=${kind}&Group=${group}`
           + `&StartDateTime=${encodeURIComponent(start)}&EndDateTime=${encodeURIComponent(end)}&CurrentDateTime=${encodeURIComponent(cur)}&Type=init`;
         const res = await fetch(`${base}Nursing/VitalSign_getPopupWindowData.aspx?${qs}`, opt);
         if (!res.ok) throw new Error('生命徵象 HTTP ' + res.status);
@@ -769,7 +809,7 @@ const PNW_HIS = (() => {
         // 段內沿用：前面沒查到的，用這段裡第一個查到的設備
         for (const r of runs) { let d = (r.find((x) => x.dev) || {}).dev || ''; for (const x of r) { if (x.dev) d = x.dev; if (d) x.o.o2dev = d; } }
         const weights = (await query('PhysicalWeight', Math.max(14, span))).map((r) => ({ ms: r.ms, kg: parseFloat(r.v) })).filter((r) => r.kg > 0);
-        return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights };
+        return { vitals: [...by.values()].sort((x, y) => x.t - y.t), weights, extra: await extraGroups(query, span) };
       };
       try { return await collect(); } catch (e) { if (!/未鎖定病人/.test(String(e && e.message))) throw e; }
       // 這個登入階段還沒開過生命徵象頁時，上面的查詢會回「並未將物件參考…」。

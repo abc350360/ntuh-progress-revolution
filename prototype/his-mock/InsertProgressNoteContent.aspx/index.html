@@ -245,6 +245,33 @@ if (/[?&]kind=none/.test(location.search)) document.getElementById('NTUHWeb1_Pnl
     tubes: [{ name: '鼻胃管(Nasal-gastric tube)', since: d0 - 10 * DAY }, { name: '豬尾巴(Pig-tail)', since: d0 - 38 * DAY }],
     handoff: '1. 11/14 夜間發燒 38.4，已抽 B/C x2\n2. 右側 pigtail 引流量少，注意固定\n3. 家屬希望主治說明病情',
   });
+  // 給藥紀錄（格式照 2026-12-16 在 HIS 看到的）：排定時段來自 Pattern，有簽的才有紀錄；自備藥、胰島素、沒給的原因
+  M.meds.today.push(
+    { id: '4', name: 'Norvasc Tablets 5mg', generic: '自備藥', dose: '1 tab', route: 'PO', freq: 'QD', start: d0 - 3 * DAY, end: null, atc: ['C08CA01'], self: true },
+    { id: '5', name: '警 NovoRapid FlexPen 300 U/3 mL', generic: 'Insulin aspart', dose: '0 U', route: 'SC', freq: 'TIDAC', start: d0 - 5 * DAY, end: null, atc: ['A10AB05'] },
+    { id: '6', name: 'Mepem 500 mg/vial', generic: 'Meropenem Trihydrate', dose: '1000 mg', route: 'IF', freq: 'Q12H', start: d0 - DAY, end: null, atc: ['J01DH02'] });
+  const nowH = new Date(now).getHours();
+  const sched = [['1', [9, 13, 18]], ['2', [9, 18]], ['4', [9]], ['5', [7, 11, 17]], ['6', [9, 21]]];
+  M.meds.sched = []; M.meds.recs = [];
+  for (const day of [d0 - DAY, d0]) for (const [id, hours] of sched) {
+    M.meds.sched.push({ id, day, hours });
+    for (const h of hours) {
+      if (day === d0 && h > nowH - 1) continue;
+      if (id === '1' && day === d0 && h === 13) continue;              // 今天 13 點的還沒簽
+      const refuse = id === '2' && day === d0 - DAY && h === 18;
+      M.meds.recs.push({ id, day, ms: day + h * H, at: day + h * H + 20 * 60000, given: !refuse, reason: refuse ? '拒絕' : '', dose: id === '5' ? (4 + h % 5) + 'U' : '1tab', remark: refuse ? '病人表示頭暈' : '' });
+    }
+  }
+  M.meds.recs.push({ id: '3', day: d0 - DAY, ms: d0 - DAY + 19 * H, at: d0 - DAY + 19 * H + 5 * 60000, given: true, reason: '', dose: '500mg', remark: '' }, { id: '3', day: d0, ms: d0 + 1 * H, at: d0 + 1 * H + 12 * 60000, given: true, reason: '', dose: '500mg', remark: '' });
+  M.meds.recs.sort((a, b) => a.ms - b.ms);
+  // 生命徵象頁的其他欄位：GCS、排便次數（記前一天）、血糖
+  M.vsx = { ok: ['ComaIndex', 'StoolFrequencyYesterday', 'BloodSugar', 'Urine'], urine: [],
+    gcs: [-6, -5, -4, -3, -2, -1.4, -1, -0.5, 0].map((k) => ({ t: d0 + k * DAY + 8 * H, e: k < -1.2 ? 4 : 3, v: k < -1.2 ? '5' : '4', m: 6, sum: k < -1.2 ? 15 : 13, txt: k < -1.2 ? 'E4V5M6' : 'E3V4M6' })),
+    stool: [-6, -5, -4, -3, -2, -1, 0].map((k, i) => ({ t: d0 + k * DAY + 9 * H, n: [2, 1, 0, 0, 0, 0, 1][i], day: d0 + (k - 1) * DAY })),
+    glu: [] };
+  for (let t = now - 7 * DAY; t < now; t += 6 * H) { const hh = new Date(t).getHours(); M.vsx.glu.push({ t, v: Math.round(150 + 90 * Math.sin(t / 8e7) + (hh < 8 ? -60 : 20) + rnd() * 40), tag: hh < 8 ? 'AC' : hh > 20 ? 'HS' : 'PC' }); }
+  M.vsx.glu.push({ t: now - 30 * 60000, v: 62, tag: 'STAT' });
+  M.io.items.push({ name: '大便', kind: 'out', vals: [200, 150, 0, 0, 0, 0, 80] });
   M.err = {};
   w.render();
 })();

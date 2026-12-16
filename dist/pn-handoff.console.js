@@ -3432,6 +3432,9 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
                 special: cap && cap.specialGroups ? Object.fromEntries(Object.entries(cap.specialGroups).map(([k, g]) => [k, pack(g.dates, g.data)])) : {},
                 groups: BLOOD_GROUPS.map(([t, a, b]) => [t, [...a, ...b]]),
                 others: OTHERS.slice(), attach: Object.assign({}, ATTACH),
+                // 特殊分組的欄位順序（和文字輸出同一張表）；Urine 自己有排法，不在這裡
+                specialOrder: Object.fromEntries(Object.keys((cap && cap.specialGroups) || {}).filter((k) => k !== 'Urine').map((k) => [k,
+                    (k === 'CSF' ? CSF_ORDER : k === 'Stool' ? STOOL_ORDER : k === 'V gas' ? VGAS_ORDER : (k === 'A gas' || k === 'Gas') ? AGAS_ORDER : FLUID_ORDER).slice()])),
             };
         },
     };

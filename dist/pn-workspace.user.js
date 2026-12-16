@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NTUH Progress note 工作畫面
 // @namespace    local.ntuh-progress-note
-// @version      0.11.0
+// @version      0.11.1
 // @description  在病程頁右側顯示生命徵象時間軸、I/O、用藥與醫囑變動、Lab、培養與藥敏、影像報告，並可把內容插入 note。只讀資料，不會自己儲存病歷。
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/InsertProgressNoteContent.aspx*
 // @match        *://*.ntuh.gov.tw/WebApplication/InPatient/Ward/OpenWard.aspx*
@@ -3441,6 +3441,9 @@ if (typeof module !== 'undefined') module.exports = PNLedger; else window.PNLedg
                 special: cap && cap.specialGroups ? Object.fromEntries(Object.entries(cap.specialGroups).map(([k, g]) => [k, pack(g.dates, g.data)])) : {},
                 groups: BLOOD_GROUPS.map(([t, a, b]) => [t, [...a, ...b]]),
                 others: OTHERS.slice(), attach: Object.assign({}, ATTACH),
+                // 特殊分組的欄位順序（和文字輸出同一張表）；Urine 自己有排法，不在這裡
+                specialOrder: Object.fromEntries(Object.keys((cap && cap.specialGroups) || {}).filter((k) => k !== 'Urine').map((k) => [k,
+                    (k === 'CSF' ? CSF_ORDER : k === 'Stool' ? STOOL_ORDER : k === 'V gas' ? VGAS_ORDER : (k === 'A gas' || k === 'Gas') ? AGAS_ORDER : FLUID_ORDER).slice()])),
             };
         },
     };
@@ -5443,7 +5446,10 @@ const PNW_VIEW = (() => {
       const sets = [{ name: null, set: s.blood }, ...Object.entries(s.special || {}).map(([name, set]) => ({ name, set }))];
       const dayOf = (k) => String(k).split(' ')[0];
       const allDays = new Map();
-      for (const { set } of sets) for (const k of set.dates) { const t = msOfKey(k); if (fin(t)) allDays.set(dayOf(k), dayStart(t)); }
+      // 抽血日只算表格裡真的會出現值的那幾天：培養、病原檢驗這些不放在 Lab 表格的欄位不算（使用者 2026-12-16：沒抽血的日子不要出現）
+      const PL = window.PNLab || {};
+      const shownItem = (set, it) => set !== s.blood || (!CX_ITEM.test(it.name) && !(PL.isPathogenCol && PL.isPathogenCol(it.name)));
+      for (const { set } of sets) set.dates.forEach((k, i) => { const t = msOfKey(k); if (fin(t) && set.items.some((it) => it.vals[i] && shownItem(set, it))) allDays.set(dayOf(k), dayStart(t)); });
       // 範圍內（近 ui.labDays 天）的抽血日；欄位放不下時只顯示其中 fit 個，用翻頁看更早的
       const inRange = [...allDays].map(([d, ms]) => ({ d, ms })).filter((c) => c.ms >= dayStart(now() - (ui.labDays - 1) * DAY)).sort((a, b) => a.ms - b.ms);
       const total = inRange.length;
@@ -5481,7 +5487,6 @@ const PNW_VIEW = (() => {
         const rows = order.map((k) => { const it = blood.get(k); if (!it) return null; used.add(k); return rowOf(s.blood, it); }).filter(Boolean);
         if (rows.length) groups.push({ name: title, rows });
       }
-      const PL = window.PNLab || {};
       const isDrug = (n) => !!(PL.drugOf && PL.drugOf(n));
       const isPancreas = (n) => !!(PL.pancreasOf && PL.pancreasOf(n));
       const restItems = s.blood.items.filter((it) => !used.has(it.name) && !CX_ITEM.test(it.name) && !(PL.isPathogenCol && PL.isPathogenCol(it.name)));
@@ -5491,8 +5496,13 @@ const PNW_VIEW = (() => {
       if (drugRows.length) groups.push({ name: 'Drug', rows: drugRows });
       const rest = restItems.filter((it) => !isDrug(it.name) && !isPancreas(it.name)).map((it) => rowOf(s.blood, it)).filter(Boolean);
       if (rest.length) groups.push({ name: 'Others', rows: rest });
+      // 血氣、體液這些分組照檢驗整理的順序（A gas：pH PCO2 PO2 HCO3 BE LA…），沒列到的接在後面
+      const so = s.specialOrder || {};
       for (const { name, set } of sets.slice(1)) {
-        const rows = set.items.map((it) => rowOf(set, it)).filter(Boolean);
+        const ord = so[name] || [];
+        const rank = (it) => { const i = ord.indexOf(it.name); return i < 0 ? ord.length : i; };
+        const items = set.items.map((it, i) => [it, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
+        const rows = items.map((it) => rowOf(set, it)).filter(Boolean);
         if (rows.length) groups.push({ name, rows });
       }
       const newIdx = cols.map((c, i) => i).filter((i) => cols[i].ms + DAY > base() && cols[i].ms >= dayStart(base()));

@@ -1475,7 +1475,7 @@ const PNW_VIEW = (() => {
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
     // [O2]／[Resp] 一行（handoff-core.js 的 o2Line）：{ text, from, when }
     const o2Out = () => (curO2 && curO2.v ? { ...PNW_HANDOFF_CORE.o2Line(curO2.v, o2Orders()), when: curO2.when } : { text: '', from: '', when: '' });
-    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
+    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l), name: l.name })) }; };
     // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
     function abxItems() {
       const all = [...(M.abx || [])].sort((a, b) => a.start - b.start);

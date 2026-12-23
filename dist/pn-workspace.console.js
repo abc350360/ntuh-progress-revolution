@@ -6739,7 +6739,7 @@ const PNW_VIEW = (() => {
     const vsOut = () => (curVs ? { text: curVs.text(), when: curVs.when } : { text: '', when: '' });
     // [O2]／[Resp] 一行（handoff-core.js 的 o2Line）：{ text, from, when }
     const o2Out = () => (curO2 && curO2.v ? { ...PNW_HANDOFF_CORE.o2Line(curO2.v, o2Orders()), when: curO2.when } : { text: '', from: '', when: '' });
-    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l) })) }; };
+    const tubesOut = () => { const t = M.tubes || []; return { text: t.map(tubeLine).join('\n'), n: t.length, lines: t.map((l) => ({ label: l.name.replace(/[（(].*$/, '').trim() || l.name, text: tubeLine(l), name: l.name })) }; };
     // 帶入列（游標在 [Abx]、[Med] 這類段落時）用的清單
     function abxItems() {
       const all = [...(M.abx || [])].sort((a, b) => a.start - b.start);
@@ -7403,17 +7403,11 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const o2Ta = all.find((t) => linesOf(t).some((l) => O2_HEAD.test(l)));
     if (o2Ta) { const r = o2MergeInto(o2Ta); if (r.why) skip.push('O2：' + r.why); else done.push(`${free ? '' : nm(o2Ta) + ' 的 '}[O2]（${o2Msg(r)}）`); }
 
-    // 2. 管路：只填空的。free note 的 [Tube] 段通常有手寫的細節，有內容就不動也不提
-    if (tubes.text) {
-      if (free) {
-        const lines = linesOf(free), b = block(lines, /^\s*\[(?:Tubes?|Lines?|Catheters?|管路)\]/i);
-        if (b && !lines.slice(b.from, b.to).join('').trim()) { setBlock(free, lines, b, tubes.text); done.push(`[Tube]（${tubes.n} 條）`); }
-      } else {
-        const c = by(/BSIBundle$/);
-        if (c && !c.value.trim()) { typeInto(c, 0, 0, tubes.text); done.push(`${nm(c)}（管路 ${tubes.n} 條）`); }
-        else if (c) skip.push(`管路：${nm(c)} 已有內容`);
-      }
-    }
+    // 2. 管路：free note 的 [Tube] 段、結構化 note 的 Assessment of Catheterization。
+    // 已經寫的那一行只換「since MM/DD (Dn)」，手寫的部位、說明保留；沒寫的接在段尾；HIS 沒有了的（可能已拔）不刪，只在狀態列提
+    const tubeTa = tubeField(all, free);
+    if (tubeTa) { const r = tubeMergeInto(tubeTa); if (r.why) skip.push('管路：' + r.why); else done.push(`${tubeWhere(tubeTa)}（${tubeMsg(r)}）`); }
+    else if (free && tubes.n) skip.push('管路：note 裡沒有 [Tube] 段');
 
     // 3. Lab：有 [Lab] 段就把新結果接在既有表格後面；結構化 note 沒有 [Lab] 段時，在 Assessment 最後加一段
     const target = free || by(/txbAssessment\d+$/);
@@ -7490,6 +7484,75 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     if (!ta) { view.say('note 裡沒有 [Abx] 段', 'warn'); return; }
     const r = abxMergeInto(ta);
     view.say(r.why || `已更新${where(ta)} [Abx]：${[r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 行` : ''].filter(Boolean).join('、')}（手寫的「| …」說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
+  }
+
+  /* ---------- 管路：已經寫的那一行更新「since MM/DD (Dn)」（手寫的部位、說明保留），沒寫的補上 ---------- */
+  const TUBE_HEAD = /^\s*\[(?:Tubes?|Lines?|Catheters?|管路)\]/i;
+  const isBsi = (t) => /BSIBundle$/.test(t.id);
+  /** 放管路的欄位：free note 要有 [Tube] 段；結構化 note 是 Assessment of Catheterization，沒有這欄才找有 [Tube] 段的欄位 */
+  function tubeField(all, free) {
+    if (free) return linesOf(free).some((l) => TUBE_HEAD.test(l)) ? free : null;
+    return all.find(isBsi) || all.find((t) => linesOf(t).some((l) => TUBE_HEAD.test(l))) || null;
+  }
+  const tubeWhere = (ta) => (ta.id === ED ? '[Tube]' : TUBE_HEAD.test(ta.value) && !isBsi(ta) ? `${fieldName(ta) || 'note'} 的 [Tube]` : fieldName(ta) || '管路');
+  // 管路名稱的比對鍵：括號（部位）拿掉，只留英數與中文
+  const tubeKey = (s) => String(s || '').replace(/[（(][^）)]*[）)]?/g, '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
+  const TUBE_SINCE = /since\s+(\d{1,2})\/(\d{1,2})(?:\s*\(D\d+\))?/i;
+  function tubeMergeInto(ta) {
+    if (M.loading.has('tubes')) return { why: '管路還在載入' };
+    if (M.err.tubes) return { why: '管路讀取失敗' };
+    const list = view.tubesText().lines;
+    const lines = ta.value.trim() ? linesOf(ta) : [];
+    let b = block(lines, TUBE_HEAD);
+    if (!b) {
+      if (!isBsi(ta)) return { why: 'note 裡沒有 [Tube] 段' };
+      let to = lines.length; while (to > 0 && !lines[to - 1].trim()) to--;
+      b = { head: -1, from: 0, to };
+    }
+    const nameOf = (l) => tubeKey(l.replace(/^\s*[-.•*#]+\s*/, '').split(/\bsince\b|\(D\d+\)|\d{1,2}\/\d{1,2}/i)[0]);
+    const sameKey = (a, k) => !!a && !!k && (a === k || (Math.min(a.length, k.length) >= 2 && (a.startsWith(k) || k.startsWith(a))));
+    // HIS 的名稱像「豬尾巴(Pig-tail)」：中文名或括號裡的英文名對上都算
+    const sameName = (a, ks) => ks.some((k) => sameKey(a, k));
+    const sinceOf = (l) => { const m = String(l).match(TUBE_SINCE); return m ? +m[1] * 100 + +m[2] : -1; };
+    const used = new Set();
+    let updated = 0, added = 0, same = 0;
+    // 先對名稱與日期都一樣的，再對只有名稱一樣的（重新放置），最後對只有日期一樣的（自己取的名字）
+    const want = list.map((t) => ({ ...t, k: [tubeKey(t.label), ...[...String(t.name || '').matchAll(/[（(]([^）)]+)[）)]/g)].map((m) => tubeKey(m[1]))].filter(Boolean), d: sinceOf(t.text), hit: -1 }));
+    const pass = (ok) => {
+      for (const t of want) {
+        if (t.hit >= 0) continue;
+        for (let i = b.from; i < b.to; i++) if (!used.has(i) && lines[i].trim() && ok(t, lines[i])) { t.hit = i; used.add(i); break; }
+      }
+    };
+    pass((t, l) => sameName(nameOf(l), t.k) && t.d >= 0 && sinceOf(l) === t.d);
+    pass((t, l) => sameName(nameOf(l), t.k));
+    pass((t, l) => t.d >= 0 && sinceOf(l) === t.d && !want.some((o) => o !== t && sameName(nameOf(l), o.k)));
+    for (const t of want) {
+      if (t.hit < 0) continue;
+      const l = lines[t.hit], fresh = (t.text.match(/since .*$/) || [''])[0];
+      let next = l;
+      if (fresh && TUBE_SINCE.test(l)) next = l.replace(TUBE_SINCE, fresh);
+      else if (fresh) { const day = fresh.match(/\(D\d+\)/); if (day && /\(D\d+\)/.test(l)) next = l.replace(/\(D\d+\)/, day[0]); }
+      if (next !== l) { lines[t.hit] = next; updated++; } else same++;
+    }
+    // 沒寫的接在段尾（照 HIS 的順序）
+    for (const t of want) if (t.hit < 0) { lines.splice(b.to, 0, t.text); used.add(b.to); b = { ...b, to: b.to + 1 }; added++; }
+    // 有「since MM/DD」、但 HIS 已經沒有這條（可能已拔）：不刪，告訴使用者
+    const gone = [];
+    for (let i = b.from; i < b.to; i++) if (!used.has(i) && TUBE_SINCE.test(lines[i])) gone.push(lines[i].replace(/^\s*[-.•*#]+\s*/, '').split(TUBE_SINCE)[0].trim() || lines[i].trim());
+    if (!updated && !added) return { why: !list.length ? `HIS 沒有留置管路紀錄${gone.length ? `；note 裡的 ${gone.join('、')} 可能已拔，沒動` : ''}` : `已經是最新的${gone.length ? `；${gone.join('、')} HIS 已經沒有（可能已拔），沒動` : ''}` };
+    const top = ta.scrollTop;
+    typeInto(ta, 0, ta.value.length, lines.join('\n'));
+    ta.scrollTop = top;
+    return { updated, added, gone };
+  }
+  const tubeMsg = (r) => [r.updated ? `更新 ${r.updated} 行` : '', r.added ? `新增 ${r.added} 條` : '', r.gone.length ? `${r.gone.join('、')} HIS 已經沒有（可能已拔），沒動` : ''].filter(Boolean).join('、');
+  function tubeMerge() {
+    const ok = (t) => t && !t.readOnly && !t.disabled && (isBsi(t) || linesOf(t).some((l) => TUBE_HEAD.test(l)));
+    const ta = (shown(picked) && ok(picked) ? picked : null) || fields().find(ok);
+    if (!ta) { view.say('note 裡沒有 [Tube] 段', 'warn'); return; }
+    const r = tubeMergeInto(ta);
+    view.say(r.why || `已更新${where(ta)}管路：${tubeMsg(r)}（手寫的部位、說明保留；Ctrl+Z 可復原；還沒存檔）`, r.why ? 'warn' : 'done');
   }
 
   /* ---------- [O2]／[Resp]：最近一筆 SpO2 的給氧與 SpO2，一行「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15） ---------- */
@@ -7607,7 +7670,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
       case 'pathogen': { const es = pathogenEntries(); return { title: '[Pathogen]', items: [{ label: '補進 [Pathogen]', act: () => mergeSection(PATHOGEN, pathogenEntries, '結果'), main: true }, ...es.slice(-14).map((e) => ({ label: `${e.md} ${e.body || `${e.title}: ${e.text}`}`, text: `<${e.md}> ${e.body || `${e.title}: ${e.text}`}` }))] }; }
       case 'image': { const es = imageEntries(); const all = (M.pacs || []).slice(0, 8).map((p) => ({ label: `${mdOf(p.ms)} ${p.title}`, text: `<${mdOf(p.ms)}> ${p.title}: ${(p.imp || '').slice(0, 600)}` })); return { title: '[Image]', items: [{ label: '補進 [Image]', act: () => mergeSection(IMAGE, imageEntries, '報告'), main: true }, ...all], hint: es.length ? '' : '上一篇之後沒有新的影像' }; }
       case 'vs': return { title: 'V/S', items: [vs.text && { label: `V/S（${vs.when.trim()}）`, text: vs.text, main: true }, { label: 'I/O', text: () => view.ioText() }].filter(Boolean) };
-      case 'tube': return tubes.n ? { title: '管路', items: [{ label: `全部 ${tubes.n} 條`, text: tubes.text, main: true }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
+      case 'tube': return tubes.n ? { title: '管路', items: [{ label: '更新管路', act: tubeMerge, main: true, tip: '已經寫的那一行換成最新的「since MM/DD (Dn)」，手寫的部位、說明保留；沒寫的接在段尾；HIS 已經沒有的不刪，狀態列會提' }, { label: `全部 ${tubes.n} 條`, text: tubes.text }, ...tubes.lines] } : { title: '管路', hint: M.loading.has('tubes') ? '管路載入中…' : '沒有留置管路紀錄' };
       case 'med': { const ms = view.medItems(); return { title: '[Meds]', items: [ms.length && { label: `全部 ${ms.length} 項`, text: ms.map((m) => m.text).join('\n'), main: true }, ...ms].filter(Boolean) }; }
       case 'io': return { title: 'I/O', items: [{ label: 'I/O 近 4 天', text: () => view.ioText(), main: true }] };
       case 'nutrition': { const ls = nutriItems(); return ls.length ? { title: '[Nutrition]', items: [{ label: '更新 [Nutrition]', act: nutriMerge, main: true, tip: '飲食醫令與今天的含糖點滴、PPN／TPN：沒寫的接在段尾，同一種點滴劑量或頻率變了就換掉那一行；其他手寫的不動' }, { label: '全部', text: ls.join('\n') }, ...ls.map((l) => ({ label: l, text: l }))] } : { title: '[Nutrition]', hint: M.loading.has('diet') || M.loading.has('meds') ? '飲食醫令與給藥紀錄載入中…' : '沒有飲食醫令，也沒有含糖點滴或靜脈營養' }; }
@@ -7910,12 +7973,15 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     document.documentElement.style.removeProperty('--pnw-w');
   };
   // 試跑「補進 [Lab]」＋[Pathogen]：用一份文字的複本，不碰頁面上的欄位（院內驗證用）
-  function dryRun(text) {
-    const ta = { __dry: true, value: String(text || ''), id: 'dry', scrollTop: 0, readOnly: false, disabled: false, setSelectionRange() {} };
+  // bsi：當成結構化 note 的 Assessment of Catheterization 欄（只跑管路）
+  function dryRun(text, { bsi = false } = {}) {
+    const ta = { __dry: true, value: String(text || ''), id: bsi ? 'dryBSIBundle' : 'dry', scrollTop: 0, readOnly: false, disabled: false, setSelectionRange() {} };
+    if (bsi) { const tube = tubeMergeInto(ta); return { tube, text: ta.value }; }
     const lab = labMergeInto(ta);
     const pa = datedMergeInto(ta, pathogenEntries(), PATHOGEN, true);
     const o2 = o2MergeInto(ta);
-    return { lab, pa, o2, text: ta.value };
+    const tube = tubeMergeInto(ta);
+    return { lab, pa, o2, tube, text: ta.value };
   }
   window.__pnw = { M, destroy, dryRun, src: () => S, imagePreview: () => imageEntries(), pathogenPreview: () => pathogenEntries(), reload: load, render: () => view.render(), debug: () => view.debug(), nameOf: fieldName, fields: () => fields().map((t) => ({ id: t.id, name: fieldName(t), ro: t.readOnly || t.disabled })), eventMerge, eventGroups, eventText, rowKey, trayText: () => trayText(trayGet()), abxMerge, version: '0.8.2' };
 })();

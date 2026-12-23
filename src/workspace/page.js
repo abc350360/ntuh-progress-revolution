@@ -717,6 +717,14 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   // 管路名稱的比對鍵：括號（部位）拿掉，只留英數與中文
   const tubeKey = (s) => String(s || '').replace(/[（(][^）)]*[）)]?/g, '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
   const TUBE_SINCE = /since\s+(\d{1,2})\/(\d{1,2})(?:\s*\(D\d+\))?/i;
+  // HIS 的中文管路名稱 → note 常寫的簡稱（2026-12-23 在 11D 看到：尿路導管、鼻胃管(Nasal-gastric tube)、中心靜脈導管(CVC)、人工動靜脈廔管）
+  const TUBE_ALIAS = [
+    [/尿路導管|導尿管|尿管/, ['Foley', 'urinary catheter']], [/鼻胃管/, ['NG', 'NGT', 'NG tube']], [/鼻腸管/, ['NJ', 'NDT']],
+    [/中心靜脈/, ['CVC', 'CVP']], [/動脈導管|動脈管路/, ['A-line', 'Aline', 'arterial line']], [/人工動靜脈|動靜脈廔管/, ['AVG', 'AVF']],
+    [/氣管內管|氣管插管/, ['ETT', 'Endo']], [/氣切/, ['Trach', 'Tracheostomy']], [/胸管|胸腔引流/, ['Chest tube', 'CT']],
+    [/豬尾巴/, ['Pigtail']], [/腎造廔|腎造口/, ['PCN']], [/胃造廔|胃造口/, ['PEG', 'Gastrostomy']], [/膽道引流/, ['PTCD', 'PTGBD', 'ENBD']],
+    [/周邊置入中心|PICC/i, ['PICC']], [/血液透析|雙腔導管|透析導管/, ['DLC', 'Permcath', 'Double lumen']],
+  ];
   function tubeMergeInto(ta) {
     if (M.loading.has('tubes')) return { why: '管路還在載入' };
     if (M.err.tubes) return { why: '管路讀取失敗' };
@@ -736,7 +744,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
     const used = new Set();
     let updated = 0, added = 0, same = 0;
     // 先對名稱與日期都一樣的，再對只有名稱一樣的（重新放置），最後對只有日期一樣的（自己取的名字）
-    const want = list.map((t) => ({ ...t, k: [tubeKey(t.label), ...[...String(t.name || '').matchAll(/[（(]([^）)]+)[）)]/g)].map((m) => tubeKey(m[1]))].filter(Boolean), d: sinceOf(t.text), hit: -1 }));
+    const want = list.map((t) => ({ ...t, k: [tubeKey(t.label), ...[...String(t.name || '').matchAll(/[（(]([^）)]+)[）)]/g)].map((m) => tubeKey(m[1])), ...TUBE_ALIAS.filter(([re]) => re.test(t.name || t.label)).flatMap(([, ks]) => ks.map(tubeKey))].filter(Boolean), d: sinceOf(t.text), hit: -1 }));
     const pass = (ok) => {
       for (const t of want) {
         if (t.hit >= 0) continue;

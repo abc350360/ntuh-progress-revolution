@@ -1152,7 +1152,7 @@ html.pnw-on textarea.pnw-fold:not(:focus) { height: 26px !important; min-height:
   }
 
   const view = PNW_VIEW.create(root, M, {
-    insert, labMerge, fillAll, toggleFit, tray: toggleTray,
+    insert, labMerge, tubeMerge, fillAll, toggleFit, tray: toggleTray,
     reload: () => load(),
     needVitals: (days) => need('vit', days, ['tpr', 'io'], '生命徵象與 I/O'),
     needLabs: (days) => need('lab', days, ['labs'], '檢驗'),

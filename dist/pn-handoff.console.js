@@ -5234,7 +5234,7 @@ const PNW_HANDOFF_CORE = (() => {
   /**
    * 病程 note 的 [O2]／[Resp] 一行：「HFNC(30%,30L) SpO2: 99%」（使用者 2026-12-15 照自己 note 的寫法）。
    * v＝有 SpO2 的那一筆生命徵象 { t, spo2, o2, o2dev }；orders＝o2Orders() 的結果。
-   * 裝置以紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補；紀錄完全沒填給氧時用常規給氧醫囑，都沒有寫 RA。
+   * 裝置以紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補；紀錄完全沒填給氧寫 RA（BiPAP、CPAP、呼吸器的常規醫囑例外，照醫囑寫）。
    * 回傳 { text, from }：from＝'紀錄'｜'醫囑'｜'流量'（依流量推測 HFNC）｜''（RA 或沒有資料）
    */
   function o2Line(v, orders = []) {
@@ -5245,8 +5245,10 @@ const PNW_HANDOFF_CORE = (() => {
     const head = (dev, ss) => (ss.length ? `${dev || 'O2'}(${ss.join(',')})` : dev || 'RA');
     const tail = ` SpO2: ${v.spo2}%`;
     if (!raw && !v.o2dev) {
+      // 紀錄沒填給氧＝room air（和時間軸的給氧色條同一個判讀）。N/C、面罩、HFNC 的醫囑常在停氧後還留著
+      // （20-01 停了氧，12/17 的 N/C 3L with titration 沒刪，2026-12-29），只有 BiPAP、CPAP、呼吸器的醫囑拿來補
       const o = o2OrderMain(orders, v.t);
-      return o && !o.prn ? { text: head(o.dev, sets(o.fio2, o.flow, o)) + tail, from: '醫囑' } : { text: 'RA' + tail, from: '' };
+      return o && !o.prn && o.rank >= 5 ? { text: head(o.dev, sets(o.fio2, o.flow, o)) + tail, from: '醫囑' } : { text: 'RA' + tail, from: '' };
     }
     const s = o2Of({ t: v.t, o2: raw, o2dev: v.o2dev }, orders);
     if (!s.on) return { text: (s.txt || 'RA') + tail, from: s.txt === 'RA' ? '' : '紀錄' };
@@ -5379,7 +5381,7 @@ if (typeof module !== 'undefined') module.exports = PNW_HANDOFF_CORE; else windo
     const orders = C.o2Orders(items), raw = o2Text(vO.o2);
     if (!raw) {
       const o = C.o2OrderMain(orders, vO.t);
-      return o && !o.prn ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${noOrders ? '，醫囑沒讀到' : ''}）` };
+      return o && !o.prn && o.rank >= 5 ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${o && !o.prn ? `；醫囑還有 ${o.txt}` : noOrders ? '，醫囑沒讀到' : ''}）` };
     }
     const s = C.o2Of({ t: vO.t, o2: raw }, orders);
     const why = s.from === '醫囑' ? '（裝置依醫囑）' : s.from === '流量' ? '（依流量推測）' : s.on && !s.dev && /\d/.test(s.txt) ? `（裝置沒記錄${noOrders ? '，醫囑沒讀到' : ''}）` : '';

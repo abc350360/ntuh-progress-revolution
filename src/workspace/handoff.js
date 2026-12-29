@@ -116,7 +116,7 @@
     const orders = C.o2Orders(items), raw = o2Text(vO.o2);
     if (!raw) {
       const o = C.o2OrderMain(orders, vO.t);
-      return o && !o.prn ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${noOrders ? '，醫囑沒讀到' : ''}）` };
+      return o && !o.prn && o.rank >= 5 ? { short: `醫囑 ${o.txt}`, long: `紀錄沒填給氧；醫囑 ${o.txt}` } : { short: 'RA', long: `RA（紀錄沒填給氧${o && !o.prn ? `；醫囑還有 ${o.txt}` : noOrders ? '，醫囑沒讀到' : ''}）` };
     }
     const s = C.o2Of({ t: vO.t, o2: raw }, orders);
     const why = s.from === '醫囑' ? '（裝置依醫囑）' : s.from === '流量' ? '（依流量推測）' : s.on && !s.dev && /\d/.test(s.txt) ? `（裝置沒記錄${noOrders ? '，醫囑沒讀到' : ''}）` : '';

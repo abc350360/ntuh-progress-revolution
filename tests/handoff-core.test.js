@@ -480,7 +480,8 @@ t('病程 note 的 [O2] 一行：HFNC(30%,30L) SpO2: 99%（使用者 2026-12-15�
   assert.deepStrictEqual(f(5, '30%,30L'), ['HFNC(30%,30L) SpO2: 96%', '流量']);
   assert.deepStrictEqual(f(5, '%,1.0L,Cannula'), ['N/C(1L) SpO2: 96%', '紀錄']);
   assert.deepStrictEqual(f(5, '3L'), ['N/C(3L) SpO2: 96%', '醫囑']);          // 只有數字：裝置依醫囑
-  assert.deepStrictEqual(f(5, ''), ['N/C(2L) SpO2: 96%', '醫囑']);            // 紀錄沒填：用常規給氧醫囑
+  assert.deepStrictEqual(f(5, ''), ['RA SpO2: 96%', '']);                      // 紀錄沒填：RA，N/C 醫囑停氧後常沒刪（2026-12-29）
+  assert.deepStrictEqual(f(21, ''), ['BiPAP(40%,IPAP 12,EPAP 6) SpO2: 96%', '醫囑']); // BiPAP／呼吸器的醫囑還是拿來補
   assert.deepStrictEqual(f(11, ''), ['RA SpO2: 96%', '']);                     // 醫囑已刪、紀錄沒填
   assert.deepStrictEqual(f(11, '3L'), ['O2(3L) SpO2: 96%', '紀錄']);          // 有數字、沒裝置也沒醫囑：不猜裝置
   assert.deepStrictEqual(f(21, '', 98, 'BiPAP'), ['BiPAP(40%,IPAP 12,EPAP 6) SpO2: 98%', '紀錄']); // 只勾裝置：設定用同裝置的醫囑

@@ -32,8 +32,8 @@
   - 「補進 [Lab]」優先找有 `[Lab]` 段的欄位。
 - 一鍵帶入（工具列的「帶入」）：把今天要更新的資料放進目前這篇 note 對應的地方。原則是只填空的地方、只加不刪；每個欄位都能 Ctrl+Z 復原，不會存檔。
   - V/S：結構化 Progress 放進 Objective（On-service 是 Physical Exam and Assessment），Free note 放進 `[V/S]` 段。那裡是空的就填入；**每一行都是 V/S 數值**（前一篇帶過來的舊數值）就整段換成新的；夾了別的字（例如 HIS 帶的 Pain 分數、手寫的描述）就不動。在時間軸上選了時間點時，帶入的是那個時間的數值。
-  - `[O2]`／`[Resp]`（也認 `[Respiratory]`、`[O2 demand]`、`[Oxygen]`、`[Ventilator]`）：有這一段才更新，寫成一行 `HFNC(30%,30L) SpO2: 99%`（和 V/S 同一筆 SpO2，時間軸選了時間點就用那個時間）。裝置以護理紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補裝置（流量 ≥20 L 不拿 N/C、面罩的醫囑，推測 HFNC）；紀錄完全沒填時用常規給氧醫囑，都沒有寫 `RA`。段落裡只有裝置、設定、SpO2 的行算給氧狀態，換成新的；`keep wean FiO2` 這類手寫的行保留。游標停在這一段時，帶入列也有「更新 [O2]」。
-  - 管路（v0.11.2 起改成更新）：結構化 Progress 放 Assessment of Catheterization，Free note 放 `[Tube]` 段（沒有這一段就不加）。已經寫的那一行只換 `since MM/DD (Dn)`，手寫的部位與說明保留（`鼻胃管 since 12/13 (D3), for feeding` → `(D11)`）；HIS 有、note 沒寫的接在段尾。對行的方法：名稱（HIS 的中文名、括號裡的英文名，或常用簡稱：`尿路導管` 認 `Foley`、`鼻胃管(Nasal-gastric tube)` 認 `NGT`、`人工動靜脈廔管` 認 `AVG`，對照表在 `page.js` 的 `TUBE_ALIAS`）加放置日期都一樣的先對，再對只有名稱一樣的（重新放置，日期換新的），最後對只有日期一樣的（自己取的簡稱）。note 裡有 `since MM/DD`、但 HIS 已經沒有的（可能已拔）不刪，狀態列列出名稱。游標停在 `[Tube]` 段或 Assessment of Catheterization 時，帶入列也有「更新管路」。
+  - `[O2]`／`[Resp]`（也認 `[Respiratory]`、`[O2 demand]`、`[Oxygen]`、`[Ventilator]`）：有這一段才更新，寫成一行 `HFNC(30%,30L) SpO2: 99%`（和 V/S 同一筆 SpO2，時間軸選了時間點就用那個時間）。裝置以護理紀錄為準；紀錄只有數字時用當時有效的常規給氧醫囑補裝置（流量 ≥20 L 不拿 N/C、面罩的醫囑，推測 HFNC）；紀錄完全沒填寫 `RA`（停氧後 N/C、面罩、HFNC 的醫囑常沒刪；只有 BiPAP、CPAP、呼吸器的常規醫囑照醫囑寫）。段落裡只有裝置、設定、SpO2 的行算給氧狀態，換成新的；`keep wean FiO2` 這類手寫的行保留。游標停在這一段時，帶入列也有「更新 [O2]」。
+  - 管路（v0.11.2 起改成更新）：結構化 Progress 放 Assessment of Catheterization，Free note 放 `[Tube]` 段（沒有這一段就不加）。已經寫的那一行只換 `since MM/DD (Dn)`，手寫的部位與說明保留（`鼻胃管 since 12/13 (D3), for feeding` → `(D11)`）；HIS 有、note 沒寫的接在段尾。對行的方法：名稱（HIS 的中文名、括號裡的英文名，或常用簡稱：`尿路導管` 認 `Foley`、`鼻胃管(Nasal-gastric tube)` 認 `NGT`、`人工動靜脈廔管` 認 `AVG`，對照表在 `page.js` 的 `TUBE_ALIAS`）加放置日期都一樣的先對，再對只有名稱一樣的（重新放置，日期換新的），最後對只有日期一樣的（自己取的簡稱）。note 裡有 `since MM/DD`、但 HIS 已經沒有的（可能已拔）不刪，狀態列列出名稱。Data 欄「管路」標題列有「更新管路」；游標停在 `[Tube]` 段或 Assessment of Catheterization 時，帶入列也有。每條管路右邊的按鈕只是插入那一行。
   - Lab：有 `[Lab]` 段就把新結果接在既有表格後面（同「補進 [Lab]」）。結構化 note 的 Assessment 沒有 `[Lab]` 段時，在最後加一段，只放上一篇之後的新抽血日。
   - 影像：寫進 `[Image]` 段，一筆一行 `<MM/DD> 檢查名稱: Impression`；有醫囑還沒報告的寫 `pending`。沒有 `[Image]` 段時接在 `[Lab]` 段後面新增；note 用的是 `[CXR]`、`[CT]` 這類分開的段落時不新增。
   - 病原：培養與病原檢驗（細菌、病毒、真菌…，流感與新冠快篩也算）寫進 `[Pathogen]` 段，一筆一行 `<MM/DD> 檢體或項目: 結果`，還沒發的寫 `pending`。沒有這一段時接在 `[Abx]` 段後面新增，沒有 `[Abx]` 就接在 `[Lab]` 後面。會新增的是：還在 pending 的、上一篇之後採檢的、以及採檢較早但上一篇之後才發報告的。「補進 [Lab]」也會一起補這一段。
@@ -87,6 +87,9 @@
   - **Tampermonkey：** 已更新為 v0.7.1，讀回與建置檔完全相同。
   - 所有會寫進文字框的動作仍只在模擬頁測過，真實 HIS 上不操作。
 - v0.9.9（2026-12-09）交班單：[Code/Key person]、[Nutrition]、[O2]、[Cir]、[Tube]、[PE] 這類短欄位後面常直接接問題列表（「#. Septic shock」「#. CAP」）沒有段落標題，原本整段被併進短欄位（22-01 的 Code 底下有 A/P、20-03 的 Nutrition 底下有整段計畫）；現在看到「#」開頭的行就結束短欄位，後面歸到計畫（E 欄）。[Meds] 依 ATC 第一碼分類（=腸胃與代謝=、=血液=、=心血管=、=荷爾蒙=、=抗感染=、=抗腫瘤與免疫=、=神經=、=呼吸=…，沒有 ATC 的放 =其他=），類內照開始時間排，分類之間不空行，整欄一起對齊。note 裡只有「======」「-----」的分隔線不帶進交班單。timeline 裡縮排的續行「       [POCUS] no PE…」原本被當成 [POCUS] 段落標題，後面的事件全掉進 D 欄的 [POCUS]（20-03）；現在縮排而且同一行還有內容的 [X] 算行內標記。2026-12-09 在病房清單上唯讀跑過 22-01、20-03 確認。
+- v0.11.3（2026-12-29）使用者在 20-01 看到兩個問題：
+  - **[O2] 寫成 `N/C(3L)`，病人其實 room air：** 12/17 開的 `On O2 nasal cannula 3 l/min, with titration` 停氧後沒刪，最近幾筆 SpO2 紀錄都沒填給氧，`o2Line` 就拿這筆醫囑補。改成紀錄沒填一律 `RA`，和時間軸給氧色條的判讀一致；只有 BiPAP、CPAP、呼吸器的常規醫囑還拿來補（機器支持時護理紀錄常不填）。Codex 交班的 [O2] 同一條規則，醫囑還在時附註在括號裡。
+  - **管路找不到「更新」：** 「更新管路」原本只在游標停在 `[Tube]` 段時出現在帶入列，Data 欄每條管路的按鈕是插入一行。Data 欄「管路」標題列加「更新管路」（和 Lab 的「補進 [Lab]」同位置），按下去找有 `[Tube]` 段（或 Assessment of Catheterization）的欄位更新。
 - v0.11.2（2026-12-23）管路改成跟 [Abx]、[O2] 一樣用更新的（使用者）：一鍵帶入與帶入列的「更新管路」換掉已寫那一行的天數，沒寫的補上，已拔的只提醒不刪，規則見上面「一鍵帶入」。
   - 驗證：模擬頁（free note 與 `&kind=progress`）用 `__pnw.dryRun(text, { bsi: true })` 與按「帶入」測過；`tests/workspace.browser.js` 與單元測試通過。2026-12-23 在 ego lite 的 11D 病房清單另開 4 位有管路病人的病程頁（沒有開著的 note）注入 console 版唯讀試跑：HIS 的名稱是 `鼻胃管(Nasal-gastric tube)`、`尿路導管`、`中心靜脈導管(CVC)`、`人工動靜脈廔管`（尿管沒有英文名，所以加了簡稱對照表）；假 note 寫 `NGT`、`Foley`、`CVC (R IJV)`、`AVG (L arm)` 都對上，日期寫錯的換成 HIS 的日期，手寫說明保留，HIS 沒有的 PICC 只列在狀態列，重按不變；注入前後所有欄位內容相同。**還沒在真的 note 上按過帶入。**
 - v0.11.1（2026-12-16）Lab 表格兩個錯（使用者看一位病人時發現）：
@@ -137,7 +140,7 @@
   - `src/pn-lab.js` 改了（`open`、`opts.also`、`sameColName`，都是選用的）；2026-12-14 以 v0.9.23 的版本同步到 ntuh-progress-writer（已 push）與 ntuh-admission-writer `vendor/`（2026-12-14 新建 GitHub private repo 並 push），兩邊建置通過，admission-writer 單元測試 7 項通過。
   - 驗證：單元測試（帳本、交班單 Sheet 上色）、模擬頁瀏覽器測試（同一天日期一次、Sp/C 換成 GS 結果再換成培養結果、重按不重複）。2026-12-14 在 ego lite 的 17-01 病程頁注入 console 版唯讀確認：空白 note 的 [Pathogen] 從 36 行變 18 行，12/13 的 Sp/C、TB/C `not collected` 與 12/09 `not received` 不再出現；用 `__pnw.dryRun()` 對使用者開著的 note 複本試跑「補進 [Lab]」＋[Pathogen]：拿掉 12/11 pending 與 12/09 not received、補上 Thyroid 12/10、Others 的 Cortisol 格子換成 20.600，[Pathogen] 只換 5 行（Sp/C GS→Mixed flora、`B/C �2`→`x2`、三行 TB/C pending→AFS Neg.），沒有新增重複行；注入前後 144 個欄位內容相同。同一天在病房清單注入 `dist/pn-handoff.console.js`，只對 17-01 跑交班單 F 欄，格式與 ★ 正確。**沒有在 note 上真的按過帶入，交班單沒有貼進 Sheet。**
 - v0.9.20（2026-12-10）「Codex 交班」加生命徵象與給氧，字型與上色比照「交班複製」：
-  - **[V/S]、[O2]：** 每位多一段，放 D 欄。生命徵象用 OuterData 那支（帶病人識別），不用單筆明細。[O2] 以最近一筆 SpO2 為準：紀錄有寫裝置就用紀錄的；只有數字時用當時有效的常規給氧醫囑補，標「裝置依醫囑」；流量 ≥20 L 標「依流量推測」；都沒有標「裝置沒記錄」。沒填給氧寫 RA 並註明紀錄沒填，有給氧醫囑時改寫醫囑。
+  - **[V/S]、[O2]：** 每位多一段，放 D 欄。生命徵象用 OuterData 那支（帶病人識別），不用單筆明細。[O2] 以最近一筆 SpO2 為準：紀錄有寫裝置就用紀錄的；只有數字時用當時有效的常規給氧醫囑補，標「裝置依醫囑」；流量 ≥20 L 標「依流量推測」；都沒有標「裝置沒記錄」。沒填給氧寫 RA 並註明紀錄沒填（v0.11.3 起還有效的 N/C、面罩、HFNC 醫囑只附註；BiPAP、CPAP、呼吸器的醫囑照醫囑寫）。
   - **給氧的判讀**（`O2DEV`、`o2Orders`、`o2Of`）從 `view.js` 搬到 `handoff-core.js`，工作畫面的給氧列和 Codex 交班共用一份。
   - **字型、上色：** API 寫入不會觸發 Sheet 的 Apps Script，所以規則寫在 Codex 專案的 `docs/sheet-format.md`（附產生每一格文字與顏色的函式，拿掉標記的結果和 `sheets/handoff-color.gs` 一致），複製內容的開頭請 Codex 照做。影像報告不上色。縮寫補在 Codex 專案的 `docs/medical-abbreviations.md`。
   - 驗證：單元測試、假資料的病房清單頁與模擬病程頁（給氧列）跑過；已更新 ego lite 的 Tampermonkey（顯示已安裝 v0.9.20）。**還沒在真的病房清單上按過，Codex 也還沒照新規則寫過 Sheet。**

@@ -958,7 +958,7 @@ const PNW_VIEW = (() => {
 
       // 管路
       const tubes = M.tubes || [];
-      h += `${secOpen('tubes', '管路', `<span class="meta">${tubes.length} 條</span>`)}${stateNote('tubes', '管路')}<ul>`;
+      h += `${secOpen('tubes', '管路', `<span class="meta">${tubes.length} 條</span><span class="sp"></span>${tubes.length ? `<button class="ib ib-text" type="button" id="btnTubeMerge" title="note 的 [Tube] 段（結構化 note 是 Assessment of Catheterization）已經寫的那一行換成最新的 since MM/DD (Dn)，手寫的部位、說明保留；沒寫的接在段尾；HIS 已經沒有的不刪，狀態列會提">${icon('insert')}更新管路</button>` : ''}`)}${stateNote('tubes', '管路')}<ul>`;
       h += tubes.map((l) => `<li class="row"><span class="tag">${fin(l.since) ? 'D' + dayNo(l.since) : '?'}</span><span class="main">${esc(l.name)}</span><span class="sub">${fin(l.since) ? md(l.since) + ' 起' : ''}</span>${insBtn(tubeLine(l), l.name)}</li>`).join('');
       h += '</ul>' + secClose;
       $('#col1').innerHTML = h;
@@ -1251,12 +1251,13 @@ const PNW_VIEW = (() => {
     /* ---------- 事件 ---------- */
     const dock = $('#dock');
     // 按插入鈕時不要把焦點從 HIS 的文字框搶走，游標才留在原位
-    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnFill, .ctx button')) e.preventDefault(); });
+    dock.addEventListener('mousedown', (e) => { if (e.target.closest('.ib, #btnLabMerge, #btnTubeMerge, #btnFill, .ctx button')) e.preventDefault(); });
     dock.addEventListener('click', (e) => {
       const t = e.target;
       const b = t.closest('[data-ins]');
       if (b) { const it = INS[+b.dataset.ins]; if (it) hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); return; }
       if (t.closest('#btnLabMerge')) { hooks.labMerge(); return; }
+      if (t.closest('#btnTubeMerge')) { hooks.tubeMerge(); return; }
       if (t.closest('#btnFill')) { hooks.fillAll(); return; }
       const cb = t.closest('[data-ctx]');
       if (cb) { const it = CTX[+cb.dataset.ctx]; if (it) { if (it.act) it.act(); else hooks.insert(typeof it.text === 'function' ? it.text() : it.text, it.label); } return; }
